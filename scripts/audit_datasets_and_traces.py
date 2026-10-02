@@ -13,6 +13,7 @@ from types import SimpleNamespace
 
 import numpy as np
 import torch
+from PIL import Image
 from torchvision import datasets
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -351,6 +352,17 @@ def fidelity(seed):
     return result
 
 
+def cifar_pixels():
+    pixel = (32, 127, 233)
+    image = Image.new("RGB", (32, 32), pixel)
+    for mode, mean, std in (("cifar", cf.CIFAR100_MEAN, cf.CIFAR100_STD),
+                            ("imagenet", cf.IMAGENET_MEAN, cf.IMAGENET_STD)):
+        expected = (torch.tensor(pixel)/255 - torch.tensor(mean)) / torch.tensor(std)
+        actual = cf._build_transform("cifar", mode, train=False)(image)
+        torch.testing.assert_close(actual, expected[:, None, None].expand(3, 32, 32))
+    return "RGB channels and native resolution verified"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -374,6 +386,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "CIFAR pixels": cifar_pixels,
         "StatsBuffer": buffer_audit,
         "PPCA covariance": covariance_audit,
         "Scaling": scaling,
