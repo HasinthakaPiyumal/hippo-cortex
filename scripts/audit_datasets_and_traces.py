@@ -363,6 +363,21 @@ def cifar_pixels():
     return "RGB channels and native resolution verified"
 
 
+def partition_guards():
+    cases = (lambda: cf.get_task_classes(n_tasks=3),
+             lambda: cf.get_task_classes(class_order="unknown"),
+             lambda: ir.get_task_classes(n_tasks=0),
+             lambda: ir.get_task_classes(n_tasks=12),
+             lambda: ir.get_task_classes(protocol="unknown"))
+    for case in cases:
+        try:
+            case()
+        except ValueError:
+            continue
+        raise ValueError(f"accepted invalid partition: {case}")
+    return "Invalid task counts, order and protocol rejected"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -386,6 +401,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Partition guards": partition_guards,
         "CIFAR pixels": cifar_pixels,
         "StatsBuffer": buffer_audit,
         "PPCA covariance": covariance_audit,
