@@ -1,0 +1,193 @@
+"""Offline Stage 1 audits. Run with --synthetic or --data-root DATA."""
+import argparse
+import ast
+from collections import Counter
+import json
+from pathlib import Path
+import runpy
+import sys
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+
+import numpy as np
+import torch
+from torchvision import datasets
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT))
+from hippocortex.data import imagenet_r as ir, split_cifar100 as cf
+
+BASE = ROOT / "baselines/inf-ssm"
+
+
+def check(condition, message):
+    if not condition:
+        raise ValueError(message)
+
+
+class Labels:
+    def __init__(self, targets):
+        self.targets = targets
+
+    def __getitem__(self, index):
+        return index, self.targets[index]
+
+
+def cifar(root, seed):
+    bases = []
+    if root:
+        if not cf.is_available(root):
+            root = root / "cifar100"
+        for train, count in [(True, 500), (False, 100)]:
+            targets = datasets.CIFAR100(root, train=train).targets
+            check(Counter(targets) == dict.fromkeys(range(100), count), "CIFAR counts")
+            bases.append(Labels(targets))
+    else:
+        bases.append(Labels(list(range(100)) * 2))
+    for tasks in (10, 20):
+        k = 100 // tasks
+        for mode in ("natural", "random"):
+            groups = cf.get_task_classes(seed, tasks, mode)
+            for s in (seed, seed + 1):
+                actual = cf.get_task_classes(s, tasks, mode)
+                expected = list(range(100)) if mode == "natural" else np.random.default_rng(s).permutation(100).tolist()
+                check(actual == {i: expected[i*k:(i+1)*k] for i in range(tasks)}, mode)
+                if s == seed:
+                    check(groups == actual, "unstable class order")
+            for classes in groups.values():
+                for base in bases:
+                    ds = cf._TaskDataset(base, classes)
+                    counts = Counter()
+                    for i in range(len(ds)):
+                        index, label = ds[i]
+                        check(0 <= label < k and classes[label] == base.targets[index], "local label")
+                        counts[label] += 1
+                    check(counts == dict.fromkeys(range(k), len(base.targets)//100), "task counts")
+    return "10x10 and 20x5, both orders"
+
+
+def manifests(root):
+    paths = {}
+    counts = {}
+    for split, file in ir.MAMBA_CL_SPLIT_FILES.items():
+        rows = file.read_text().splitlines()
+        paths[split] = set(rows)
+        check(len(rows) == len(paths[split]), f"duplicate {split} image")
+        counts[split] = Counter()
+        for row in rows:
+            folder, name = row.split("/")
+            check(folder.startswith("n") and folder[1:].isdigit() and bool(name), row)
+            counts[split][folder] += 1
+    check(paths["train"].isdisjoint(paths["val"]), "image leakage")
+    labels = sorted(counts["train"])
+    check(len(labels) == 200 and labels == sorted(counts["val"]), "class coverage")
+    if root:
+        folder = datasets.ImageFolder(ir.image_dir(root))
+        check(folder.classes == labels, "folder labels")
+        ir.mamba_cl_partition(folder)
+    check(sum(counts["train"].values()) + sum(counts["val"].values()) == 30000, "manifest size")
+    return {wnid: dict(label=i, train=counts["train"][wnid], val=counts["val"][wnid])
+            for i, wnid in enumerate(labels)}
+
+
+def folders(root, temp, name, classes, samples):
+    if root:
+        return root / name if (root / name).is_dir() else root
+    path = Path(temp) / name
+    for i in range(classes):
+        directory = path / f"{i:03}"
+        directory.mkdir(parents=True)
+        for j in range(samples):
+            (directory / f"{j}.jpg").touch()
+    return path
+
+
+def imagenet(root, temp):
+    data = datasets.ImageFolder(folders(root, temp, "imagenet-r", 200, 2))
+    check(len(data.classes) == 200, "expected 200 folders")
+    n = len(data)
+    generator = torch.Generator().manual_seed(0)
+    order = torch.randperm(n, generator=generator)
+    b = int(.8*n)
+    pool = order[:b][torch.randperm(b, generator=generator)]
+    t = int(.9*b)
+    expected = dict(train=pool[:t].tolist(), val=pool[t:].tolist(), test=order[b:].tolist())
+    check(ir.inf_ssm_partition(n) == expected == ir.inf_ssm_partition(n), "seed-0 split")
+    return {k: len(v) for k, v in expected.items()}
+
+
+def caltech(root, temp, baseline):
+    path = folders(root, temp, "256_ObjectCategories", 257, 1)
+    dataset = baseline["SeqCaltech256"](10, root=str(path))
+    check(len(dataset.classes) >= 250 and dataset.num_classes == 250, "Caltech classes")
+    for i in range(10):
+        dataset.set_task(i)
+        expected = list(range(i*25, (i+1)*25))
+        check(list(dataset.task_classes[i]) == expected, f"task {i}")
+        check(sorted(set(np.asarray(dataset.targets)[dataset.cur_task_idx])) == expected, "task labels")
+    return {"selected": len(dataset.partition_idx), "total": len(dataset.targets)}
+
+
+def transforms(baseline):
+    names = dict(auto_augment="aa", interpolation="train_interpolation",
+                 re_prob="reprob", re_mode="remode", re_count="recount")
+    args = {names.get(k, k): v for k, v in cf.INF_SSM_TRANSFORM.items()}
+    tree = ast.parse((BASE / "train_eval.py").read_text(encoding="utf8"))
+    defaults = {}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Call) and getattr(node.func, "attr", "") == "add_argument":
+            key = node.args[0].value.lstrip("-")
+            if key in args:
+                defaults[key] = ast.literal_eval(next(x.value for x in node.keywords if x.arg == "default"))
+    check(args == defaults, "Inf-SSM defaults")
+    for train in (False, True):
+        reference = baseline["build_transform"](train, SimpleNamespace(dataset="cifar100", **defaults))
+        check(str(reference) == str(cf._inf_ssm_transform(train)), f"transform train={train}")
+    return args
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--synthetic", action="store_true")
+    source.add_argument("--data-root", type=Path)
+    parser.add_argument("--seed", type=int, default=42)
+    parser.add_argument("--out-md", type=Path)
+    parser.add_argument("--out-json", type=Path)
+    args = parser.parse_args()
+    torch.set_num_threads(1)
+    torch.manual_seed(args.seed)
+    baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
+    root = args.data_root
+    audits = {
+        "CIFAR": lambda: cifar(root, args.seed),
+        "Mamba-CL": lambda: manifests(root),
+        "ImageNet-R": lambda: imagenet(root, temp),
+        "Caltech": lambda: caltech(root, temp, baseline),
+        "Transforms": lambda: transforms(baseline),
+    }
+    results = {}
+    rows = ["| Audit | Status | Details |", "|---|---|---|"]
+    with TemporaryDirectory() as temp:
+        for name, audit in audits.items():
+            try:
+                value = audit()
+                detail = str(value) if name != "Mamba-CL" else "200 classes, disjoint paths"
+                status = "PASS"
+            except Exception as error:
+                status, value = "FAIL", repr(error)
+                detail = value
+            results[name] = dict(status=status, result=value)
+            rows.append(f"| {name} | {status} | {detail.replace('|', '/')} |")
+    report = "\n".join(rows) + "\n"
+    print(report)
+    if args.out_md:
+        args.out_md.write_text(report, encoding="utf8")
+    if args.out_json:
+        args.out_json.write_text(json.dumps(dict(seed=args.seed, synthetic=args.synthetic,
+                                                 audits=results), indent=2, allow_nan=False), encoding="utf8")
+    return int(any(item["status"] == "FAIL" for item in results.values()))
+
+
+if __name__ == "__main__":
+    sys.exit(main())
