@@ -1,5 +1,6 @@
 """Offline Stage 1 audits. Run with --synthetic or --data-root DATA."""
 import argparse
+import hashlib
 import ast
 from collections import Counter
 from importlib.metadata import version
@@ -378,6 +379,11 @@ def partition_guards():
     return "Invalid task counts, order and protocol rejected"
 
 
+def manifest_fingerprints():
+    return {key: hashlib.sha256(path.read_text(encoding="utf8").encode()).hexdigest()
+            for key, path in ir.MAMBA_CL_SPLIT_FILES.items()}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -401,6 +407,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Manifest fingerprints": manifest_fingerprints,
         "Partition guards": partition_guards,
         "CIFAR pixels": cifar_pixels,
         "StatsBuffer": buffer_audit,
