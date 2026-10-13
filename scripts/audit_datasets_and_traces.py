@@ -384,6 +384,17 @@ def manifest_fingerprints():
             for key, path in ir.MAMBA_CL_SPLIT_FILES.items()}
 
 
+def manifest_lookup():
+    lists = {key: path.read_text().splitlines() for key, path in ir.MAMBA_CL_SPLIT_FILES.items()}
+    names = sorted(lists["train"] + lists["val"])
+    folder = SimpleNamespace(root=ROOT, samples=[(ROOT / name, 0) for name in names])
+    indices = ir.mamba_cl_partition(folder)
+    for split, expected in lists.items():
+        check([names[i] for i in indices[split]] == expected, f"{split} lookup order")
+    check(indices["test"] == indices["val"], "Mamba-CL test alias")
+    return "All paths resolved in order, test aliases validation"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -407,6 +418,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Manifest lookup": manifest_lookup,
         "Manifest fingerprints": manifest_fingerprints,
         "Partition guards": partition_guards,
         "CIFAR pixels": cifar_pixels,
