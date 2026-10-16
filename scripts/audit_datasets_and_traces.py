@@ -395,6 +395,18 @@ def manifest_lookup():
     return "All paths resolved in order, test aliases validation"
 
 
+def imagenet_pixels():
+    image = Image.fromarray(np.random.default_rng(19).integers(
+        0, 256, (267, 320, 3), dtype=np.uint8))
+    expected = ir.build_transform("inf_ssm", train=False)(image)
+    check(expected.shape == (3, 224, 224) and torch.isfinite(expected).all(), "eval tensor")
+    for protocol in ("inf_ssm", "mamba_cl"):
+        for train in (True, False):
+            actual = ir.build_transform(protocol, train=train, augment=False)(image)
+            torch.testing.assert_close(actual, expected)
+    return "Matching 224px evaluation and unaugmented training views"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -418,6 +430,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "ImageNet-R pixels": imagenet_pixels,
         "Manifest lookup": manifest_lookup,
         "Manifest fingerprints": manifest_fingerprints,
         "Partition guards": partition_guards,
