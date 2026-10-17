@@ -6,6 +6,7 @@ Every component is imported from the repository and used read-only, on synthetic
 
   backbone            parameters per selective-scan group (x_proj, A_log, A_b_log, out_proj) and
                       head; forward and feature latency per batch size (p50 / p95 / p99)
+  feature projection  NullSpaceProjector per rank budget: update time, kept rank, orthogonality
 
 --quick needs no dataset, checkpoint or GPU. Its backbone is TinyDefocus, which has no
 IntermReaders, so ParamNullSpace runs on a two-block, 32-d Vim-small instead. Without --quick
@@ -29,6 +30,7 @@ from typing import Callable
 import torch
 from torch import Tensor, nn
 
+from hippocortex.cl.null_space_projector import NullSpaceProjector
 from hippocortex.models.backbone import MambaBackbone, _build_vim_small
 from hippocortex.models.fake_defocus import TinyDefocus
 
@@ -204,6 +206,31 @@ def profile_backbone(backbones: dict[str, MambaBackbone], latency_name: str, bat
                        for name, b in backbones.items()}}
 
 
+# ── feature-level projection ───────────────────────────────────────────────────
+
+
+def profile_feature_projection(budgets: list[int], seed: int, device: torch.device, warmup: int,
+                               repeats: int) -> dict:
+    """NullSpaceProjector.update on features whose 99% energy rank (its own rule) is ~160."""
+    gen = torch.Generator().manual_seed(seed)
+    hidden = _features(2 * FEATURE_DIM, FEATURE_DIM, 70.0, gen).to(device)
+    energy = torch.linalg.svdvals(hidden).square()
+    energy_rank = int((energy.cumsum(0) / energy.sum() < 0.99).sum()) + 1
+    grads = torch.randn(64, FEATURE_DIM, generator=gen).to(device)
+    rows = []
+    for budget in budgets:
+        timing = _latency(lambda: NullSpaceProjector(rank_budget=budget).update(hidden), warmup, repeats, device)
+        projector = NullSpaceProjector(rank_budget=budget)
+        projector.update(hidden)
+        u = projector._U
+        eye = torch.eye(u.shape[1], device=device, dtype=u.dtype)
+        rows.append({"rank_budget": budget, "rank": projector.current_rank, "update": timing,
+                     "energy_kept": float((hidden @ u).square().sum() / hidden.square().sum()),
+                     "orthogonality_error": float(torch.linalg.norm(u.T @ u - eye)),
+                     "protected_residual": float((projector.project(grads) @ u).norm() / grads.norm())})
+    return {"feature_dim": FEATURE_DIM, "samples": len(hidden), "energy_rank_99": energy_rank, "budgets": rows}
+
+
 # ── report ─────────────────────────────────────────────────────────────────────
 
 
@@ -217,7 +244,7 @@ def _ms(timing: dict, key: str = "p50_ms") -> str:
 
 
 def _markdown(report: dict) -> str:
-    meta, bb = report["metadata"], report["backbone"]
+    meta, bb, fp = report["metadata"], report["backbone"], report["feature_projection"]
     out = ["# Projection and sleep profiling", "",
            f"`{meta['mode']}` mode on `{meta['device']}` ({meta['device_name']}, {meta['threads']} threads), "
            f"PyTorch {meta['torch']}, seed {meta['seed']}. Times in ms; synthetic features are "
@@ -231,6 +258,15 @@ def _markdown(report: dict) -> str:
                    "features p99"],
                   [[r["batch_size"], *(_ms(r[k], p) for k in ("forward", "features")
                                        for p in ("p50_ms", "p95_ms", "p99_ms"))] for r in bb["latency"]])
+
+    out += ["## Feature-level projection (NullSpaceProjector)", "",
+            f"{fp['samples']} samples of {fp['feature_dim']}-d features; the 99% energy rule asks for "
+            f"{fp['energy_rank_99']} directions before the rank budget clips them.", ""]
+    out += _table(["Rank budget", "Kept rank", "Energy kept", "update p50", "update p95", "Orthogonality error",
+                   "Protected residual"],
+                  [[r["rank_budget"], r["rank"], f"{r['energy_kept']:.4f}", _ms(r["update"]),
+                    _ms(r["update"], "p95_ms"), f"{r['orthogonality_error']:.2e}", f"{r['protected_residual']:.2e}"]
+                   for r in fp["budgets"]])
     return "\n".join(out)
 
 
@@ -248,6 +284,7 @@ def profile(args: argparse.Namespace) -> dict:
                      "threads": torch.get_num_threads(), "warmup": warmup, "repeats": repeats,
                      "synthetic_feature_dim": FEATURE_DIM},
         "backbone": profile_backbone(backbones, latency_name, args.batch_sizes, device, warmup, repeats),
+        "feature_projection": profile_feature_projection(args.ranks, args.seed, device, warmup, repeats),
     }
 
 
