@@ -179,11 +179,16 @@ def caltech(root, temp, baseline):
     path = folders(root, temp, "256_ObjectCategories", 257, 1)
     dataset = baseline["SeqCaltech256"](10, root=str(path))
     check(len(dataset.classes) >= 250 and dataset.num_classes == 250, "Caltech classes")
+    retained = np.flatnonzero(np.asarray(dataset.targets) < 250)
+    np.testing.assert_array_equal(dataset.partition_idx, retained)
+    assigned = []
     for i in range(10):
         dataset.set_task(i)
+        assigned.extend(dataset.cur_task_idx.tolist())
         expected = list(range(i*25, (i+1)*25))
         check(list(dataset.task_classes[i]) == expected, f"task {i}")
         check(sorted(set(np.asarray(dataset.targets)[dataset.cur_task_idx])) == expected, "task labels")
+    check(sorted(assigned) == retained.tolist(), "Caltech image coverage")
     return {"selected": len(dataset.partition_idx), "total": len(dataset.targets)}
 
 
