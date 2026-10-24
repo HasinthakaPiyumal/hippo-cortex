@@ -172,7 +172,9 @@ def verify_partition(n):
     t = int(.9*b)
     expected = dict(train=pool[:t].tolist(), val=pool[t:].tolist(), test=order[b:].tolist())
     check(ir.inf_ssm_partition(n) == expected == ir.inf_ssm_partition(n), "seed-0 split")
-    return {k: len(v) for k, v in expected.items()}
+    counts = {k: len(v) for k, v in expected.items()}
+    encoded = json.dumps(expected, sort_keys=True, separators=(",", ":")).encode()
+    return dict(counts, index_sha256=hashlib.sha256(encoded).hexdigest())
 
 
 def caltech(root, temp, baseline):
