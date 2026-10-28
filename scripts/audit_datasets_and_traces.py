@@ -17,6 +17,10 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from hippocortex.data import imagenet_r as ir, split_cifar100 as cf
 
+from hippocortex.cl.stats_buffer import StatsBuffer
+from hippocortex.cl.sleep import LowRankStats
+from hippocortex.models.swr_generator import SWRGenerator
+
 BASE = ROOT / "baselines/inf-ssm"
 
 
@@ -146,6 +150,42 @@ def transforms(baseline):
     return args
 
 
+def buffer_audit():
+    sizes = {}
+    for dtype in (torch.float16, torch.float32, torch.float64):
+        x = torch.arange(24, dtype=dtype).reshape(6, 4)
+        buf = StatsBuffer()
+        buf.update(0, x[:1])
+        check(not buf.get_stats(0)[1].any(), "singleton variance")
+        for task in (0, 1, 1):
+            buf.update(task, x)
+            mean, variance = buf.get_stats(task)
+            torch.testing.assert_close(mean, x.double().mean(0).to(dtype))
+            torch.testing.assert_close(variance, x.double().var(0, unbiased=False).to(dtype))
+            check(buf.memory_bytes() == (task+1)*8*x.element_size(), str(dtype))
+        sizes[str(dtype)] = buf.memory_bytes()
+    return sizes
+
+
+def scaling():
+    d, rank = 384, 16
+    trace = LowRankStats(rank)
+    trace.update(0, torch.randn(100, d))
+    payload = sum(t.numel()*t.element_size() for t in trace.store[0])
+    check(payload == 4*(2*d + d*rank + rank), "PPCA payload")
+    backing = sum(t.untyped_storage().nbytes() for t in trace.store[0])
+    buf = StatsBuffer()
+    rows = []
+    for tasks in range(1, 26):
+        buf.update(tasks-1, torch.zeros(1, d))
+        model = SWRGenerator(d, n_tasks=tasks)
+        params = sum(p.numel()*p.element_size() for p in model.parameters())
+        c = 10*tasks
+        rows.append(dict(classes=c, stats=buf.memory_bytes(), generator=params,
+                         ppca=c*payload, ppca_backing=c*backing, raw=c*100*d*4))
+    return rows
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -160,6 +200,8 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "StatsBuffer": buffer_audit,
+        "Scaling": scaling,
         "CIFAR": lambda: cifar(root, args.seed),
         "Mamba-CL": lambda: manifests(root),
         "ImageNet-R": lambda: imagenet(root, temp),
@@ -173,6 +215,8 @@ def main():
             try:
                 value = audit()
                 detail = str(value) if name != "Mamba-CL" else "200 classes, disjoint paths"
+                if name == "Scaling":
+                    detail = f"10-250 classes, {value[0]['ppca']//10} bytes/class PPCA"
                 status = "PASS"
             except Exception as error:
                 status, value = "FAIL", repr(error)
