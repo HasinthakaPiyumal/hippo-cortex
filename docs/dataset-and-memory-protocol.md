@@ -127,3 +127,18 @@ or class remapping. The 257-image rounding fixture should yield 184 training,
 Choose an unsigned 64-bit seed and distinct Markdown and JSON filenames in
 existing directories. Existing report files are replaced on a successful
 export. Argument errors exit with code 2 before any report is written.
+
+## Comparing dataset runs
+
+Compare the train and validation manifest fingerprints separately. These
+SHA-256 values cover ordered file text after newline normalization. A change
+in line order affects the result even when membership stays the same.
+The seed-zero index fingerprint covers the ordered train, validation and test
+index arrays encoded as compact JSON with sorted keys. Identical index hashes
+only imply the same image assignment when the sorted input paths also match.
+
+The manifest lookup check builds an in-memory file index. The pixel checks use
+a constant RGB patch for CIFAR and a seeded non-square image for ImageNet-R.
+They exercise preprocessing without reading research images. For Caltech,
+the audit compares the combined task indices with every retained image index
+to catch omissions and duplicate assignments within a class.
