@@ -32,3 +32,60 @@ it, outside `requirements.txt`), because its mixer asserts the fast path. Vim-sm
 CPU tensors, or without those packages, `vim_mamba.py` falls back to a pure-PyTorch selective scan
 and causal convolution, which is exact but slow. CPU diagnostics use `TinyDefocus` or a few-block
 Vim-small.
+
+## Two projection levels
+
+### Feature projection
+
+`NullSpaceProjector.update(H)` computes an SVD of hidden states `H` with shape `(N, d)`, chooses
+the smallest leading set explaining about 99% of squared singular-value energy, then combines
+those directions with its previous basis and orthonormalizes with QR. The basis `U` has shape
+`(d, k)` and is clipped to the configured rank budget. `project(G)` removes the protected feature
+component: `G - (G U) U^T`. This projector acts on the final feature axis of its input.
+
+QR keeps the old basis's columns first, so once `k` reaches the budget no new direction is
+admitted and later tasks are unprotected at this level. With `training.null_space: feature` the
+trainer projects the gradient before AdamW, and only `out_proj.weight` has a `d_model` axis to
+project (through its transpose); `x_proj*`, `A_log` and `A_b_log` are skipped with a one-time
+warning.
+
+### Per-parameter projection
+
+`ParamNullSpace.collect` attaches forward hooks to each `IntermReader` input and accumulates an
+uncentred covariance for that reader across tasks. `update()` takes an SVD of each covariance,
+finds null directions using `adaptive_threshold`, and makes the projector
+`P = eta * (N / ||N||_F) + (1 - eta) * I`, where `N = V_null^T V_null`. Training applies `P` to
+the optimizer's parameter change after the step. Projecting the gradient before Adam is not
+equivalent because Adam rescales coordinates.
+
+`READER_SIDE` determines the multiplication axis. Step, B, C, and output readers project on the
+right (`update @ P`) because their reader inputs span the parameter's input axis. The A reader
+projects on the left (`P @ update`) because its input is arranged along the output/channel axis.
+If a projection shape fails, inspect the reader's `module_name`, the parameter shape, and this
+side mapping together.
+
+Readers are identity modules that store the `id()` of the parameter they protect
+(`dst_param_id`) and their kind (`module_name`). The step and C readers wrap the conv output `u`,
+shape `(B, L, d_inner)`, just before `x_proj_step` / `x_proj_C`, and the out reader wraps the scan
+output before `out_proj`. The A and B readers are not on the forward path: the mixer calls them on
+the side, A with the step size `delta` `(B, d_inner, L)` and B with `delta @ u`
+`(B, d_inner, d_inner)`, and only while `x_proj_B.weight.requires_grad` is false. `collect()`
+therefore freezes every parameter and runs in eval mode, and raises "IntermReaders that never
+fired" if a reader stayed silent. `batch_cov` flattens A's input as `(b d) l` and the others as
+`(b l) d`, so every covariance is `d_inner x d_inner`: on Vim-small, 216 matrices of 768 x 768,
+510 MB in float32, and as much again for the projectors.
+
+`adaptive_threshold` uses a second-difference knee in the descending singular spectrum; at 128 or
+more values it smooths the spectrum first. The chosen index and following directions are treated
+as the null space. As `||N||_F = sqrt(k)` for a rank-`k` orthogonal projector, the `k` null-space
+directions are scaled by `1 - eta + eta / sqrt(k)` and the protected directions by `1 - eta`. Thus
+larger `eta` suppresses movement in the protected directions more strongly, while the normalized
+null component is also scaled; it is not an unscaled identity on the null directions.
+
+For a Gaussian update of a parameter with `n` input directions, projection keeps
+`sqrt((k a^2 + (n - k) b^2) / n)` of its norm, with `a = 1 - eta + eta / sqrt(k)` and
+`b = 1 - eta`. With a large null space this is mostly a learning-rate cut: at `eta = 0.95` with
+`k = 672` of `n = 768`, `a = 0.087` and `b = 0.05`, so the update keeps about 8% of its norm and a
+null direction moves only 1.7 times as far as a protected one. 95% of the kept energy lies in the
+null space only because it has seven times as many directions. The profiler's eta table compares
+this prediction with `ParamNullSpace.project`.
