@@ -24,6 +24,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Dict, List, Optional, Sequence, Tuple
 
+try:
+    from scipy import stats as _scipy_stats  # type: ignore
+except ImportError:  # pragma: no cover - exercised by fallback tests
+    _scipy_stats = None
+
 # Ensure repo root is importable when invoked as `python scripts/stage1_stats_report.py`
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 if str(_REPO_ROOT) not in sys.path:
@@ -118,6 +123,33 @@ class MethodSummary:
     per_task_final_mean: List[float] = field(default_factory=list)
     per_task_final_std: List[Optional[float]] = field(default_factory=list)
     seed_metrics: List[SeedMetrics] = field(default_factory=list)
+
+
+@dataclass(frozen=True)
+class PairedTestResult:
+    """Result of a two-sided paired t-test comparing ``method_a - method_b``."""
+
+    metric: str
+    method_a: str
+    method_b: str
+    common_seeds: Tuple[int, ...]
+    n_pairs: int
+    df: Optional[int]
+    mean_diff: Optional[float]  # fraction (or pct/100)
+    std_diff: Optional[float]
+    t_stat: Optional[float]
+    p_value: Optional[float]
+    p_holm: Optional[float] = None
+    p_bh: Optional[float] = None
+    cohens_dz: Optional[float] = None
+    ci_low: Optional[float] = None
+    ci_high: Optional[float] = None
+    alpha: float = 0.05
+    significant_raw: Optional[bool] = None
+    significant_holm: Optional[bool] = None
+    significant_bh: Optional[bool] = None
+    backend: str = "scipy"
+    status: str = "ok"  # "ok" | "zero_variance" | "insufficient_seeds"
 
 
 # ---------------------------------------------------------------------------
@@ -570,6 +602,388 @@ def aggregate_methods(runs: Sequence[SeedRun]) -> Dict[str, MethodSummary]:
 
 
 # ---------------------------------------------------------------------------
+# Student's t exact fallback + paired tests + p-value adjustments
+# ---------------------------------------------------------------------------
+
+
+def _betacf(a: float, b: float, x: float) -> float:
+    """Continued fraction evaluation for the regularized incomplete beta function."""
+    max_iter = 200
+    eps = 3.0e-12
+    fpmin = 1.0e-300
+
+    qab = a + b
+    qap = a + 1.0
+    qam = a - 1.0
+    c = 1.0
+    d = 1.0 - qab * x / qap
+    if abs(d) < fpmin:
+        d = fpmin
+    d = 1.0 / d
+    h = d
+
+    for m in range(1, max_iter + 1):
+        m2 = 2 * m
+        aa = m * (b - m) * x / ((qam + m2) * (a + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        h *= d * c
+
+        aa = -(a + m) * (qab + m) * x / ((a + m2) * (qap + m2))
+        d = 1.0 + aa * d
+        if abs(d) < fpmin:
+            d = fpmin
+        c = 1.0 + aa / c
+        if abs(c) < fpmin:
+            c = fpmin
+        d = 1.0 / d
+        delta = d * c
+        h *= delta
+        if abs(delta - 1.0) < eps:
+            break
+
+    return h
+
+
+def _regularized_incomplete_beta(x: float, a: float, b: float) -> float:
+    """Exact regularized incomplete beta function I_x(a, b) for 0 <= x <= 1."""
+    if x <= 0.0:
+        return 0.0
+    if x >= 1.0:
+        return 1.0
+    log_bt = (
+        math.lgamma(a + b)
+        - math.lgamma(a)
+        - math.lgamma(b)
+        + a * math.log(x)
+        + b * math.log(1.0 - x)
+    )
+    bt = math.exp(log_bt)
+    if x < (a + 1.0) / (a + b + 2.0):
+        return bt * _betacf(a, b, x) / a
+    return 1.0 - bt * _betacf(b, a, 1.0 - x) / b
+
+
+def _student_t_two_sided_pvalue_exact(t_stat: float, df: int) -> float:
+    """Exact two-sided p-value for Student's t distribution without SciPy."""
+    if df < 1:
+        raise ValueError(f"df must be >= 1, got {df}")
+    if math.isinf(t_stat):
+        return 0.0
+    if t_stat == 0.0:
+        return 1.0
+    x = df / (df + t_stat * t_stat)
+    p = _regularized_incomplete_beta(x, df / 2.0, 0.5)
+    return min(1.0, max(0.0, p))
+
+
+def _student_t_cdf_exact(t_val: float, df: int) -> float:
+    """Exact Student's t CDF without SciPy."""
+    if t_val == 0.0:
+        return 0.5
+    half_tail = 0.5 * _student_t_two_sided_pvalue_exact(abs(t_val), df)
+    return (1.0 - half_tail) if t_val > 0.0 else half_tail
+
+
+def _student_t_ppf_exact(q: float, df: int) -> float:
+    """Exact Student's t inverse CDF via bisection without SciPy."""
+    if not (0.0 < q < 1.0):
+        raise ValueError(f"q must be in (0, 1), got {q}")
+    if q == 0.5:
+        return 0.0
+    if q < 0.5:
+        return -_student_t_ppf_exact(1.0 - q, df)
+
+    lo = 0.0
+    hi = 1.0
+    while _student_t_cdf_exact(hi, df) < q:
+        hi *= 2.0
+        if hi > 1.0e9:
+            break
+    for _ in range(100):
+        mid = 0.5 * (lo + hi)
+        if _student_t_cdf_exact(mid, df) < q:
+            lo = mid
+        else:
+            hi = mid
+        if hi - lo < 1.0e-12 * max(1.0, mid):
+            break
+    return 0.5 * (lo + hi)
+
+
+def student_t_two_sided_pvalue(
+    t_stat: float,
+    df: int,
+    *,
+    use_scipy: bool = True,
+) -> Tuple[float, str]:
+    """Return ``(two_sided_p, backend)`` using SciPy when available or exact fallback."""
+    if use_scipy and _scipy_stats is not None:
+        if math.isinf(t_stat):
+            return 0.0, "scipy"
+        return float(2.0 * _scipy_stats.t.sf(abs(t_stat), df)), "scipy"
+    return _student_t_two_sided_pvalue_exact(t_stat, df), "exact_fallback"
+
+
+def student_t_ppf(
+    q: float,
+    df: int,
+    *,
+    use_scipy: bool = True,
+) -> Tuple[float, str]:
+    """Return ``(t_quantile, backend)`` using SciPy when available or exact fallback."""
+    if use_scipy and _scipy_stats is not None:
+        return float(_scipy_stats.t.ppf(q, df)), "scipy"
+    return _student_t_ppf_exact(q, df), "exact_fallback"
+
+
+def holm_bonferroni(p_values: Sequence[Optional[float]]) -> List[Optional[float]]:
+    """
+    Holm-Bonferroni step-down adjusted p-values (FWER control).
+
+    Preserves ``None`` entries in place and enforces monotonicity capped at 1.0.
+    """
+    indexed = [(idx, float(p)) for idx, p in enumerate(p_values) if p is not None]
+    out: List[Optional[float]] = [None] * len(p_values)
+    m = len(indexed)
+    if m == 0:
+        return out
+
+    indexed.sort(key=lambda pair: pair[1])
+    running_max = 0.0
+    for rank, (orig_idx, p_val) in enumerate(indexed):
+        adj = (m - rank) * p_val
+        running_max = max(running_max, adj)
+        out[orig_idx] = min(1.0, max(0.0, running_max))
+    return out
+
+
+def benjamini_hochberg(p_values: Sequence[Optional[float]]) -> List[Optional[float]]:
+    """
+    Benjamini-Hochberg step-up adjusted p-values (FDR control).
+
+    Preserves ``None`` entries in place and enforces monotonicity capped at 1.0.
+    """
+    indexed = [(idx, float(p)) for idx, p in enumerate(p_values) if p is not None]
+    out: List[Optional[float]] = [None] * len(p_values)
+    m = len(indexed)
+    if m == 0:
+        return out
+
+    indexed.sort(key=lambda pair: pair[1])
+    adjusted = [0.0] * m
+    running_min = 1.0
+    for rank in range(m - 1, -1, -1):
+        _, p_val = indexed[rank]
+        q_val = (m / (rank + 1)) * p_val
+        running_min = min(running_min, q_val)
+        adjusted[rank] = min(1.0, max(0.0, running_min))
+    for (orig_idx, _), adj in zip(indexed, adjusted):
+        out[orig_idx] = adj
+    return out
+
+
+def paired_ttest(
+    values_a: Sequence[float],
+    values_b: Sequence[float],
+    *,
+    metric: str = "metric",
+    method_a: str = "A",
+    method_b: str = "B",
+    common_seeds: Sequence[int] = (),
+    alpha: float = 0.05,
+    use_scipy: bool = True,
+) -> PairedTestResult:
+    """
+    Run a two-sided paired t-test on ``values_a - values_b`` with Cohen's ``d_z``
+    and a ``(1 - alpha)`` confidence interval for the mean paired difference.
+    """
+    if len(values_a) != len(values_b):
+        raise ValueError("values_a and values_b must have the same length")
+    n = len(values_a)
+    seeds_tuple = tuple(common_seeds) if common_seeds else tuple(range(n))
+    backend = "scipy" if (use_scipy and _scipy_stats is not None) else "exact_fallback"
+
+    if n < 2:
+        return PairedTestResult(
+            metric=metric,
+            method_a=method_a,
+            method_b=method_b,
+            common_seeds=seeds_tuple,
+            n_pairs=n,
+            df=None,
+            mean_diff=(float(values_a[0] - values_b[0]) if n == 1 else None),
+            std_diff=None,
+            t_stat=None,
+            p_value=None,
+            alpha=alpha,
+            backend=backend,
+            status="insufficient_seeds",
+        )
+
+    diffs = [float(a) - float(b) for a, b in zip(values_a, values_b)]
+    mean_d = statistics.mean(diffs)
+    std_d = statistics.stdev(diffs)
+    df = n - 1
+
+    if std_d == 0.0:
+        if mean_d == 0.0:
+            return PairedTestResult(
+                metric=metric,
+                method_a=method_a,
+                method_b=method_b,
+                common_seeds=seeds_tuple,
+                n_pairs=n,
+                df=df,
+                mean_diff=0.0,
+                std_diff=0.0,
+                t_stat=0.0,
+                p_value=1.0,
+                cohens_dz=0.0,
+                ci_low=0.0,
+                ci_high=0.0,
+                alpha=alpha,
+                significant_raw=False,
+                backend=backend,
+                status="zero_variance",
+            )
+        t_inf = float("inf") if mean_d > 0.0 else float("-inf")
+        return PairedTestResult(
+            metric=metric,
+            method_a=method_a,
+            method_b=method_b,
+            common_seeds=seeds_tuple,
+            n_pairs=n,
+            df=df,
+            mean_diff=mean_d,
+            std_diff=0.0,
+            t_stat=t_inf,
+            p_value=0.0,
+            cohens_dz=None,
+            ci_low=mean_d,
+            ci_high=mean_d,
+            alpha=alpha,
+            significant_raw=True,
+            backend=backend,
+            status="zero_variance",
+        )
+
+    se = std_d / math.sqrt(n)
+    t_stat = mean_d / se
+    p_val, backend = student_t_two_sided_pvalue(t_stat, df, use_scipy=use_scipy)
+    t_crit, _ = student_t_ppf(1.0 - alpha / 2.0, df, use_scipy=use_scipy)
+    ci_low = mean_d - t_crit * se
+    ci_high = mean_d + t_crit * se
+    cohens_dz = mean_d / std_d
+
+    return PairedTestResult(
+        metric=metric,
+        method_a=method_a,
+        method_b=method_b,
+        common_seeds=seeds_tuple,
+        n_pairs=n,
+        df=df,
+        mean_diff=mean_d,
+        std_diff=std_d,
+        t_stat=t_stat,
+        p_value=p_val,
+        cohens_dz=cohens_dz,
+        ci_low=ci_low,
+        ci_high=ci_high,
+        alpha=alpha,
+        significant_raw=(p_val < alpha),
+        backend=backend,
+        status="ok",
+    )
+
+
+def run_pairwise_comparisons(
+    summaries: Dict[str, MethodSummary],
+    *,
+    metrics: Sequence[str] = ("AA", "FM"),
+    alpha: float = 0.05,
+    use_scipy: bool = True,
+) -> List[PairedTestResult]:
+    """
+    Run all unique pairwise two-sided paired t-tests across methods on the
+    specified metrics, applying Holm-Bonferroni and Benjamini-Hochberg
+    adjustments across the full family of comparisons per metric.
+    """
+    method_names = list(summaries.keys())
+    all_results: List[PairedTestResult] = []
+    metric_attr = {"AA": "aa", "FM": "fm", "AIA": "aia", "BWT": "bwt", "New": "new_acc"}
+
+    for metric in metrics:
+        attr = metric_attr[metric]
+        raw_results: List[PairedTestResult] = []
+        for idx_a in range(len(method_names)):
+            for idx_b in range(idx_a + 1, len(method_names)):
+                ma = method_names[idx_a]
+                mb = method_names[idx_b]
+                map_a = {sm.seed: getattr(sm, attr) for sm in summaries[ma].seed_metrics}
+                map_b = {sm.seed: getattr(sm, attr) for sm in summaries[mb].seed_metrics}
+                common = sorted(
+                    s for s in set(map_a) & set(map_b)
+                    if map_a[s] is not None and map_b[s] is not None
+                )
+                # Order comparison as (second - first) when methods follow ascending
+                # baseline -> improved order? Keep explicit (method_a - method_b) = (mb - ma)
+                # so improvements over plain_head appear positive!
+                vals_hi = [float(map_b[s]) for s in common]
+                vals_lo = [float(map_a[s]) for s in common]
+                raw_results.append(
+                    paired_ttest(
+                        vals_hi,
+                        vals_lo,
+                        metric=metric,
+                        method_a=mb,
+                        method_b=ma,
+                        common_seeds=common,
+                        alpha=alpha,
+                        use_scipy=use_scipy,
+                    )
+                )
+
+        p_raw = [r.p_value for r in raw_results]
+        p_holm = holm_bonferroni(p_raw)
+        p_bh = benjamini_hochberg(p_raw)
+
+        for r, ph, pb in zip(raw_results, p_holm, p_bh):
+            all_results.append(
+                PairedTestResult(
+                    metric=r.metric,
+                    method_a=r.method_a,
+                    method_b=r.method_b,
+                    common_seeds=r.common_seeds,
+                    n_pairs=r.n_pairs,
+                    df=r.df,
+                    mean_diff=r.mean_diff,
+                    std_diff=r.std_diff,
+                    t_stat=r.t_stat,
+                    p_value=r.p_value,
+                    p_holm=ph,
+                    p_bh=pb,
+                    cohens_dz=r.cohens_dz,
+                    ci_low=r.ci_low,
+                    ci_high=r.ci_high,
+                    alpha=r.alpha,
+                    significant_raw=r.significant_raw,
+                    significant_holm=(ph < alpha) if ph is not None else None,
+                    significant_bh=(pb < alpha) if pb is not None else None,
+                    backend=r.backend,
+                    status=r.status,
+                )
+            )
+
+    return all_results
+
+
+# ---------------------------------------------------------------------------
 # Built-in synthetic 3-seed demo matrices (offline, no W&B required)
 # ---------------------------------------------------------------------------
 
@@ -612,7 +1026,11 @@ def build_demo_runs() -> List[SeedRun]:
         "stale_sleep": {0: 0.000, 10: -0.008, 100: 0.011},
         "drift_mapped": {0: 0.000, 10: -0.006, 100: 0.013},
     }
-    row_jitter: Dict[int, float] = {0: 0.0, 10: -0.004, 100: 0.003}
+    row_jitter: Dict[str, Dict[int, float]] = {
+        "plain_head": {0: 0.0, 10: -0.004, 100: 0.003},
+        "stale_sleep": {0: 0.0, 10: -0.002, 100: 0.002},
+        "drift_mapped": {0: 0.0, 10: -0.001, 100: 0.001},
+    }
     meta = {
         "plain_head": {"til": 0.88, "memory_mb": 0.0, "peak_gpu_mb": 1820.0, "peak_cpu_rss_mb": 1410.0},
         "stale_sleep": {"til": 0.88, "memory_mb": 1.25, "peak_gpu_mb": 1910.0, "peak_cpu_rss_mb": 1485.0},
@@ -623,7 +1041,7 @@ def build_demo_runs() -> List[SeedRun]:
     for method, mat in base_matrices.items():
         for seed in (0, 10, 100):
             off = seed_offsets[method][seed]
-            rj = row_jitter[seed]
+            rj = row_jitter[method][seed]
             shifted = [
                 [
                     None
@@ -708,6 +1126,39 @@ def _print_summary(summaries: Dict[str, MethodSummary]) -> None:
         )
 
 
+def _print_pairwise(results: Sequence[PairedTestResult], alpha: float) -> None:
+    if not results:
+        return
+    ci_pct = int(round((1.0 - alpha) * 100))
+    print(f"\nPairwise Two-Sided Paired t-Tests (alpha={alpha:.3f}, diffs in percentage points)")
+    print("-" * 108)
+    print(
+        f"{'Metric':<6} {'Comparison (A - B)':<28} {'n':>2} {'Diff (pp)':>10} "
+        f"{f'{ci_pct}% CI':>16} {'t':>8} {'p':>9} {'p_holm':>9} {'p_bh':>9} {'d_z':>7}"
+    )
+    print("-" * 108)
+    for r in results:
+        comp = f"{r.method_a} - {r.method_b}"
+        if r.status == "insufficient_seeds":
+            print(f"{r.metric:<6} {comp:<28} {r.n_pairs:>2} {'N/A (n<2)':>10}")
+            continue
+        diff_pp = r.mean_diff * 100.0 if r.mean_diff is not None else float("nan")
+        ci_str = (
+            f"[{r.ci_low * 100.0:.2f}, {r.ci_high * 100.0:.2f}]"
+            if r.ci_low is not None and r.ci_high is not None
+            else "N/A"
+        )
+        t_str = f"{r.t_stat:.3f}" if r.t_stat is not None else "N/A"
+        p_str = f"{r.p_value:.4g}" if r.p_value is not None else "N/A"
+        ph_str = f"{r.p_holm:.4g}" if r.p_holm is not None else "N/A"
+        pb_str = f"{r.p_bh:.4g}" if r.p_bh is not None else "N/A"
+        dz_str = f"{r.cohens_dz:.2f}" if r.cohens_dz is not None else "N/A"
+        print(
+            f"{r.metric:<6} {comp:<28} {r.n_pairs:>2} {diff_pp:>+10.2f} "
+            f"{ci_str:>16} {t_str:>8} {p_str:>9} {ph_str:>9} {pb_str:>9} {dz_str:>7}"
+        )
+
+
 def main(argv: Optional[Sequence[str]] = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
@@ -717,7 +1168,9 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
 
     runs = build_demo_runs() if args.demo else load_runs(args.input)
     summaries = aggregate_methods(runs)
+    pairwise = run_pairwise_comparisons(summaries, metrics=("AA", "FM"), alpha=args.alpha)
     _print_summary(summaries)
+    _print_pairwise(pairwise, args.alpha)
     return 0
 
 
