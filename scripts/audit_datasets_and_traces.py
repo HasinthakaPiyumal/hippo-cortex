@@ -21,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT))
 from hippocortex.data import imagenet_r as ir, split_cifar100 as cf
 
+from hippocortex.cl.null_space_projector import NullSpaceProjector
 from hippocortex.cl.stats_buffer import StatsBuffer
 from hippocortex.cl.sleep import LowRankStats
 from hippocortex.models.swr_generator import SWRGenerator
@@ -414,6 +415,19 @@ def imagenet_pixels():
     return "Matching 224px evaluation and unaugmented training views"
 
 
+def projection_geometry():
+    projector = NullSpaceProjector(rank_budget=2)
+    basis = torch.tensor([[1., 1., 0.], [0., 0., 1.]])
+    projector.update(basis)
+    matrix = projector.project(torch.eye(3))
+    torch.testing.assert_close(matrix, matrix.T)
+    torch.testing.assert_close(matrix @ matrix, matrix)
+    torch.testing.assert_close(projector.project(basis), torch.zeros_like(basis))
+    free = torch.tensor([[1., -1., 0.]])
+    torch.testing.assert_close(projector.project(free), free)
+    return "Symmetric, idempotent and preserves the free direction"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -437,6 +451,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Projection geometry": projection_geometry,
         "ImageNet-R pixels": imagenet_pixels,
         "Manifest lookup": manifest_lookup,
         "Manifest fingerprints": manifest_fingerprints,
