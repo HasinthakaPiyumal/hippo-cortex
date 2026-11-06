@@ -428,6 +428,20 @@ def projection_geometry():
     return "Symmetric, idempotent and preserves the free direction"
 
 
+def projection_rank():
+    projector = NullSpaceProjector(rank_budget=2)
+    eye = torch.eye(4)
+    projector.update(torch.zeros_like(eye))
+    check(projector.current_rank == 0 and projector.feature_dim is None, "empty basis")
+    projector.update(torch.stack([eye[0], .05 * eye[1]]))
+    check(projector.current_rank == 1 and projector.feature_dim == 4, "energy cutoff")
+    projector.update(eye[1:2])
+    projector.update(eye[2:])
+    check(projector.current_rank == 2, "rank budget")
+    torch.testing.assert_close(projector.project(eye), torch.diag(torch.tensor([0., 0., 1., 1.])))
+    return "Zero input, 99% energy cutoff and two-direction budget"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -451,6 +465,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Projector rank": projection_rank,
         "Projection geometry": projection_geometry,
         "ImageNet-R pixels": imagenet_pixels,
         "Manifest lookup": manifest_lookup,
