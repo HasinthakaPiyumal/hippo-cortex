@@ -442,6 +442,23 @@ def projection_rank():
     return "Zero input, 99% energy cutoff and two-direction budget"
 
 
+def projection_inputs():
+    projector = NullSpaceProjector(rank_budget=1)
+    projector.update(torch.eye(3)[:1])
+    for dtype in (torch.float32, torch.float64):
+        grad = torch.arange(12, dtype=dtype).reshape(3, 4).T
+        original = grad.clone()
+        expected = grad.clone()
+        expected[:, 0] = 0
+        torch.testing.assert_close(projector.project(grad), expected)
+        torch.testing.assert_close(grad, original)
+    try:
+        projector.project(torch.ones(2, 4))
+    except ValueError:
+        return "Noncontiguous gradients preserved, feature mismatch rejected"
+    raise ValueError("accepted incompatible gradient width")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -465,6 +482,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Projection inputs": projection_inputs,
         "Projector rank": projection_rank,
         "Projection geometry": projection_geometry,
         "ImageNet-R pixels": imagenet_pixels,
