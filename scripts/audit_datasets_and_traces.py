@@ -186,6 +186,65 @@ def scaling():
     return rows
 
 
+def generator_audit(seed):
+    x = torch.randn(32, 8)
+    x[:, 0] = 2
+    model = SWRGenerator(8, latent_dim=4, n_tasks=1)
+    with torch.no_grad():
+        rec, mu, logvar = model(x, 0)
+        mse = (rec-x).square().mean()
+        kl = (mu.square() + logvar.expm1() - logvar).mean()/2
+        torch.testing.assert_close(model.elbo_loss(rec, x, mu, logvar), mse + kl)
+        check(torch.isfinite(mse + kl) and kl >= 0, "invalid loss")
+        for data in (x[:1], x):
+            buf = StatsBuffer()
+            buf.update(0, data)
+            torch.manual_seed(seed)
+            sample = model.sample(0, 32, buf.get_stats(0))
+            torch.manual_seed(seed)
+            check(sample.shape == x.shape and torch.isfinite(sample).all()
+                  and torch.equal(sample, model.sample(0, 32, buf.get_stats(0))), "CVAE samples")
+            trace = LowRankStats(16)
+            trace.update(0, data)
+            draws = trace.sample(0, 32, torch.Generator().manual_seed(seed))
+            check(trace.store[0][1].shape == (8, 8) and torch.isfinite(draws).all(), "rank cap")
+            torch.testing.assert_close(draws[:, 0], x[:, 0])
+            if len(data) == 1:
+                torch.testing.assert_close(draws, data.expand_as(draws))
+    return dict(mse=mse.item(), kl=kl.item())
+
+
+def fidelity(seed):
+    torch.manual_seed(seed)
+    clusters = [torch.randn(128, 24)*.4 + offset for offset in (-2, 2)]
+    x = torch.cat(clusters)
+    buf = StatsBuffer()
+    buf.update(0, x)
+    mean, var = buf.get_stats(0)
+    model = SWRGenerator(24, latent_dim=8, n_tasks=1)
+    optimizer = torch.optim.Adam(model.parameters(), lr=.003)
+    for _ in range(100):
+        rec, mu, logvar = model(x, 0)
+        loss = model.elbo_loss(rec, x, mu, logvar)
+        optimizer.zero_grad()
+        loss.backward()
+        optimizer.step()
+    ppca = LowRankStats(16)
+    g = torch.Generator().manual_seed(seed)
+    for i, cluster in enumerate(clusters):
+        ppca.update(i, cluster)
+    samples = dict(gaussian=mean + torch.randn(2048, 24)*var.sqrt(),
+                   cvae=model.sample(0, 2048, (mean, var)),
+                   ppca=torch.cat([ppca.sample(i, 1024, g) for i in range(2)]))
+    result = {}
+    for name, y in samples.items():
+        error = (y.mean(0)-mean).norm()
+        ratio = y.var(0, unbiased=False).sum()/var.sum()
+        check(torch.isfinite(error + ratio) and ratio > 0, name)
+        result[name] = dict(mean_l2=error.item(), variance_ratio=ratio.item())
+    return result
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -202,6 +261,8 @@ def main():
     audits = {
         "StatsBuffer": buffer_audit,
         "Scaling": scaling,
+        "Generator": lambda: generator_audit(args.seed),
+        "Fidelity": lambda: fidelity(args.seed),
         "CIFAR": lambda: cifar(root, args.seed),
         "Mamba-CL": lambda: manifests(root),
         "ImageNet-R": lambda: imagenet(root, temp),
