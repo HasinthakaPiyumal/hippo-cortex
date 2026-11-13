@@ -9,6 +9,7 @@ Every component is imported from the repository and used read-only, on synthetic
   feature projection  NullSpaceProjector per rank budget: update time, kept rank, orthogonality
   param null space    ParamNullSpace: collection and SVD time, null dimensions from the knee,
                       covariance + projector memory, update norm kept per eta
+  lowrank stats       LowRankStats (the PPCA trace) per rank: bytes, covariance error, sampling
 
 --quick needs no dataset, checkpoint or GPU. Its backbone is TinyDefocus, which has no
 IntermReaders, so ParamNullSpace runs on a two-block, 32-d Vim-small instead. Without --quick
@@ -35,6 +36,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from hippocortex.cl.null_space_projector import NullSpaceProjector
 from hippocortex.cl.param_null_space import ParamNullSpace, adaptive_threshold, batch_cov
+from hippocortex.cl.sleep import LowRankStats
 from hippocortex.models.backbone import MambaBackbone, _build_vim_small
 from hippocortex.models.fake_defocus import TinyDefocus
 
@@ -44,6 +46,8 @@ TINY_VIM = dict(embed_dim=32, depth=2)  # d_inner = 2 * embed_dim, as in Vim-sma
 VIM_SMALL = dict(depth=24, d_inner=768, directions=2)  # embed_dim 384, expand 2, two scan directions
 VIM_SMALL_TOKENS = 197  # 14 x 14 patches + cls token at 224 px
 FEATURE_DIM = 384  # synthetic features: Vim-small's pre-logits width
+LOWRANK_RANKS = (4, 8, 16, 32, 64)
+CLASS_IMAGES = 500  # training images per Split-CIFAR100 class
 
 
 # ── arguments ──────────────────────────────────────────────────────────────────
@@ -325,6 +329,30 @@ def profile_param_null_space(backbone: MambaBackbone, name: str, config: dict, e
             "memory": memory, "projection_strength": strength}
 
 
+# ── sleep: PPCA traces ─────────────────────────────────────────────────────────
+
+
+def profile_lowrank_stats(seed: int, device: torch.device, warmup: int, repeats: int) -> dict:
+    gen = torch.Generator().manual_seed(seed)
+    x = (_features(CLASS_IMAGES, FEATURE_DIM, 24.0, gen) + 2 * torch.randn(FEATURE_DIM, generator=gen)).to(device)
+    xc = x - x.mean(0)
+    target = xc.T @ xc / len(x)  # what LowRankStats.update factorises (divided by N, not N - 1)
+    samples = 200  # SleepPhase's samples_per_class
+    rows = []
+    for rank in LOWRANK_RANKS:
+        stats = LowRankStats(rank)
+        fit = _latency(lambda: stats.update(0, x), warmup, repeats, device)
+        sample_gen = torch.Generator().manual_seed(seed)
+        sample = _latency(lambda: stats.sample(0, samples, sample_gen), warmup, repeats, device)
+        rows.append({"rank": rank, "bytes_per_class": stats.memory_bytes(),
+                     "bytes_100_classes": 100 * stats.memory_bytes(),
+                     "relative_covariance_error": float((stats.covariance(0) - target).norm() / target.norm()),
+                     "fit": fit, "sample": sample})
+    full = 4 * (FEATURE_DIM + FEATURE_DIM * (FEATURE_DIM + 1) // 2)  # SleepPhase.memory_bytes, class_full
+    return {"feature_dim": FEATURE_DIM, "class_images": CLASS_IMAGES, "samples": samples,
+            "full_covariance_bytes_per_class": full, "ranks": rows}
+
+
 # ── report ─────────────────────────────────────────────────────────────────────
 
 
@@ -384,6 +412,14 @@ def _markdown(report: dict) -> str:
     out += _table(["eta", "Update norm kept", "Predicted", "Null-space share"],
                   [[f"{r['eta']:.2f}", f"{r['retained_update_norm']:.4f}", f"{r['predicted_retained_update_norm']:.4f}",
                     f"{r['null_space_share']:.4f}"] for r in pns["projection_strength"]])
+
+    ls = report["lowrank_stats"]
+    out += ["## PPCA traces (LowRankStats)", "",
+            f"{ls['class_images']} features of one {ls['feature_dim']}-d class, {ls['samples']} samples drawn; "
+            f"a full covariance (class_full) is {ls['full_covariance_bytes_per_class']:,} bytes per class.", ""]
+    out += _table(["Rank", "Bytes / class", "Bytes, 100 classes", "Covariance error", "fit p50", "sample p50"],
+                  [[r["rank"], f"{r['bytes_per_class']:,}", f"{r['bytes_100_classes']:,}",
+                    f"{r['relative_covariance_error']:.4f}", _ms(r["fit"]), _ms(r["sample"])] for r in ls["ranks"]])
     return "\n".join(out)
 
 
@@ -406,6 +442,7 @@ def profile(args: argparse.Namespace) -> dict:
         "feature_projection": profile_feature_projection(args.ranks, args.seed, device, warmup, repeats),
         "param_null_space": profile_param_null_space(backbones[reader_name], reader_name, reader_config, args.etas,
                                                      args.seed, device, warmup, repeats),
+        "lowrank_stats": profile_lowrank_stats(args.seed, device, warmup, repeats),
     }
 
 
