@@ -459,6 +459,21 @@ def projection_inputs():
     raise ValueError("accepted incompatible gradient width")
 
 
+def trace_transport():
+    g = torch.Generator().manual_seed(18)
+    x = torch.randn(64, 6, generator=g)
+    a = torch.eye(6) + .1 * torch.randn(6, 6, generator=g)
+    b = torch.arange(6).float()
+    noise = .05 * torch.eye(6)
+    trace = LowRankStats(rank=6)
+    trace.update(0, x)
+    trace.transform(0, a, b, extra_cov=noise)
+    mapped = x @ a + b
+    torch.testing.assert_close(trace.store[0][0], mapped.mean(0))
+    torch.testing.assert_close(trace.covariance(0), torch.cov(mapped.T, correction=0) + noise)
+    return "Affine mean and covariance with additive noise"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -482,6 +497,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Trace transport": trace_transport,
         "Projection inputs": projection_inputs,
         "Projector rank": projection_rank,
         "Projection geometry": projection_geometry,
