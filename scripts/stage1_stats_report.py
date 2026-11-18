@@ -984,6 +984,603 @@ def run_pairwise_comparisons(
 
 
 # ---------------------------------------------------------------------------
+# Diagnostics: Old vs New trade-off, task-by-task deltas, memory efficiency
+# ---------------------------------------------------------------------------
+
+
+def build_tradeoff_diagnostics(summaries: Dict[str, MethodSummary]) -> List[Dict[str, Any]]:
+    """
+    Build Old-task (0..T-2) vs New-task (T-1) trade-off diagnostics per method.
+    Exposes recency bias where a high New accuracy masks poor retention on old tasks.
+    """
+    rows: List[Dict[str, Any]] = []
+    for ms in summaries.values():
+        old_pct = ms.old_acc.mean * 100.0 if ms.old_acc.mean is not None else None
+        new_pct = ms.new_acc.mean * 100.0 if ms.new_acc.mean is not None else None
+        gap_pp = (new_pct - old_pct) if (new_pct is not None and old_pct is not None) else None
+        if gap_pp is None:
+            note = "single-task (no old tasks)"
+        elif gap_pp >= 25.0:
+            note = "strong recency bias"
+        elif gap_pp >= 12.0:
+            note = "moderate recency bias"
+        elif gap_pp >= -5.0:
+            note = "balanced retention/plasticity"
+        else:
+            note = "stability-biased (lower new-task plasticity)"
+        rows.append(
+            {
+                "method": ms.method,
+                "n_seeds": len(ms.seeds),
+                "old_mean_pct": round(old_pct, 4) if old_pct is not None else None,
+                "old_std_pct": (
+                    round(ms.old_acc.std * 100.0, 4) if ms.old_acc.std is not None else None
+                ),
+                "new_mean_pct": round(new_pct, 4) if new_pct is not None else None,
+                "new_std_pct": (
+                    round(ms.new_acc.std * 100.0, 4) if ms.new_acc.std is not None else None
+                ),
+                "new_minus_old_pp": round(gap_pp, 4) if gap_pp is not None else None,
+                "fm_mean_pct": round(ms.fm.mean * 100.0, 4) if ms.fm.mean is not None else None,
+                "diagnostic": note,
+            }
+        )
+    return rows
+
+
+def build_task_delta_table(summaries: Dict[str, MethodSummary]) -> List[Dict[str, Any]]:
+    """
+    Build a task-by-task final-row (``R[T-1, j]``) comparison table.
+
+    Uses ``drift_mapped``, ``stale_sleep``, and ``plain_head`` when present,
+    otherwise compares all loaded methods against the first method.
+    """
+    if not summaries:
+        return []
+    task_counts = {ms.num_tasks for ms in summaries.values()}
+    if len(task_counts) != 1:
+        raise ValueError(
+            f"Cannot build task-by-task delta table with differing task counts: {sorted(task_counts)}"
+        )
+    T = next(iter(task_counts))
+    preferred = ["drift_mapped", "stale_sleep", "plain_head"]
+    has_preferred = all(name in summaries for name in preferred)
+    ordered = preferred if has_preferred else list(summaries.keys())
+
+    rows: List[Dict[str, Any]] = []
+    for j in range(T):
+        role = "New" if j == T - 1 else "Old"
+        row: Dict[str, Any] = {"task": j, "role": role}
+        for name in ordered:
+            val_pct = summaries[name].per_task_final_mean[j] * 100.0
+            row[f"{name}_pct"] = round(val_pct, 4)
+        if has_preferred:
+            d_pct = summaries["drift_mapped"].per_task_final_mean[j] * 100.0
+            s_pct = summaries["stale_sleep"].per_task_final_mean[j] * 100.0
+            p_pct = summaries["plain_head"].per_task_final_mean[j] * 100.0
+            row["drift_minus_stale_pp"] = round(d_pct - s_pct, 4)
+            row["drift_minus_plain_pp"] = round(d_pct - p_pct, 4)
+            row["stale_minus_plain_pp"] = round(s_pct - p_pct, 4)
+        elif len(ordered) >= 2:
+            base_name = ordered[0]
+            base_pct = summaries[base_name].per_task_final_mean[j] * 100.0
+            for name in ordered[1:]:
+                val_pct = summaries[name].per_task_final_mean[j] * 100.0
+                row[f"{name}_minus_{base_name}_pp"] = round(val_pct - base_pct, 4)
+        rows.append(row)
+    return rows
+
+
+def build_memory_efficiency_table(
+    summaries: Dict[str, MethodSummary],
+    *,
+    baseline_method: Optional[str] = None,
+) -> List[Dict[str, Any]]:
+    """
+    Build an accuracy-gain-per-MB memory efficiency summary table.
+
+    Uses ``baseline_method`` if specified, otherwise ``plain_head`` when present,
+    otherwise the first method with the smallest recorded persistent memory.
+    """
+    if not summaries:
+        return []
+    if baseline_method is not None:
+        if baseline_method not in summaries:
+            raise ValueError(f"baseline_method={baseline_method!r} not found in loaded methods")
+        base_name = baseline_method
+    elif "plain_head" in summaries:
+        base_name = "plain_head"
+    else:
+        with_mem = [
+            (ms.memory_mb.mean, name)
+            for name, ms in summaries.items()
+            if ms.memory_mb.mean is not None
+        ]
+        base_name = min(with_mem)[1] if with_mem else next(iter(summaries.keys()))
+
+    base = summaries[base_name]
+    base_aa = base.aa.mean
+    base_mem = base.memory_mb.mean
+
+    rows: List[Dict[str, Any]] = []
+    for name, ms in summaries.items():
+        aa_pct = ms.aa.mean * 100.0 if ms.aa.mean is not None else None
+        aa_gain_pp = (
+            (ms.aa.mean - base_aa) * 100.0
+            if (ms.aa.mean is not None and base_aa is not None)
+            else None
+        )
+        mem_mb = ms.memory_mb.mean
+        delta_mem = (
+            (mem_mb - base_mem)
+            if (mem_mb is not None and base_mem is not None)
+            else None
+        )
+        if aa_gain_pp is not None and delta_mem is not None and delta_mem > 0.0:
+            gain_per_mb: Optional[float] = aa_gain_pp / delta_mem
+        else:
+            gain_per_mb = None
+
+        rows.append(
+            {
+                "method": name,
+                "baseline_ref": base_name,
+                "aa_mean_pct": round(aa_pct, 4) if aa_pct is not None else None,
+                "aa_gain_pp": round(aa_gain_pp, 4) if aa_gain_pp is not None else None,
+                "persistent_memory_mb": round(mem_mb, 6) if mem_mb is not None else None,
+                "delta_memory_mb": round(delta_mem, 6) if delta_mem is not None else None,
+                "aa_gain_per_mb": round(gain_per_mb, 4) if gain_per_mb is not None else None,
+                "peak_gpu_mb": (
+                    round(ms.peak_gpu_mb.mean, 2) if ms.peak_gpu_mb.mean is not None else None
+                ),
+                "peak_cpu_rss_mb": (
+                    round(ms.peak_cpu_rss_mb.mean, 2)
+                    if ms.peak_cpu_rss_mb.mean is not None
+                    else None
+                ),
+            }
+        )
+    return rows
+
+
+# ---------------------------------------------------------------------------
+# Exporters: Markdown, LaTeX (booktabs), CSV, JSON
+# ---------------------------------------------------------------------------
+
+
+def _latex_escape(text: str) -> str:
+    replacements = {
+        "\\": r"\textbackslash{}",
+        "_": r"\_",
+        "%": r"\%",
+        "&": r"\&",
+        "#": r"\#",
+    }
+    out = text
+    for old, new in replacements.items():
+        out = out.replace(old, new)
+    return out
+
+
+def _fmt_num(val: Optional[float], decimals: int = 2, signed: bool = False) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return "N/A"
+    spec = f"+.{decimals}f" if signed else f".{decimals}f"
+    return format(val, spec)
+
+
+def _fmt_p(val: Optional[float]) -> str:
+    if val is None or (isinstance(val, float) and math.isnan(val)):
+        return "N/A"
+    if val < 1e-4:
+        return f"{val:.2e}"
+    return f"{val:.4f}"
+
+
+def _summary_stat_latex(stat: SummaryStat, decimals: int = 2) -> str:
+    if stat.mean is None:
+        return "--"
+    m = stat.mean * 100.0
+    if stat.std is None:
+        return f"${m:.{decimals}f}$"
+    s = stat.std * 100.0
+    return f"${m:.{decimals}f} \\pm {s:.{decimals}f}$"
+
+
+def render_markdown_report(
+    summaries: Dict[str, MethodSummary],
+    pairwise: Sequence[PairedTestResult],
+    tradeoff: Sequence[Dict[str, Any]],
+    task_deltas: Sequence[Dict[str, Any]],
+    memory_eff: Sequence[Dict[str, Any]],
+    *,
+    alpha: float,
+    source_label: str,
+) -> str:
+    ci_pct = int(round((1.0 - alpha) * 100))
+    lines: List[str] = [
+        "# Stage 1 Multi-Seed Statistical Evaluation Report",
+        "",
+        f"- **Source:** `{source_label}`",
+        f"- **Significance level:** `alpha = {alpha:.3f}` ({ci_pct}% confidence interval)",
+        f"- **Methods evaluated:** {', '.join(f'`{m}`' for m in summaries.keys())}",
+        "",
+        "## 1. Multi-Seed Summary (% mean ± sample std)",
+        "",
+        "| Method | Seeds | n | AA (%) | AIA (%) | FM (%) | BWT (%) | TIL (%) | Old (%) | New (%) |",
+        "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+    ]
+    for ms in summaries.values():
+        seeds_str = ", ".join(str(s) for s in ms.seeds)
+        lines.append(
+            f"| `{ms.method}` | {seeds_str} | {len(ms.seeds)} | "
+            f"{ms.aa.format_pct()} | {ms.aia.format_pct()} | {ms.fm.format_pct()} | "
+            f"{ms.bwt.format_pct()} | {ms.til.format_pct()} | "
+            f"{ms.old_acc.format_pct()} | {ms.new_acc.format_pct()} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 2. Old-Task vs New-Task Trade-Off Diagnostic",
+            "",
+            "| Method | Old 0..T-2 (%) | New T-1 (%) | New − Old (pp) | FM (%) | Diagnostic |",
+            "| --- | ---: | ---: | ---: | ---: | --- |",
+        ]
+    )
+    for row in tradeoff:
+        lines.append(
+            f"| `{row['method']}` | {_fmt_num(row['old_mean_pct'])} | "
+            f"{_fmt_num(row['new_mean_pct'])} | {_fmt_num(row['new_minus_old_pp'], signed=True)} | "
+            f"{_fmt_num(row['fm_mean_pct'])} | {row['diagnostic']} |"
+        )
+
+    if task_deltas:
+        cols = list(task_deltas[0].keys())
+        lines.extend(["", "## 3. Task-by-Task Final Accuracy & Delta Table", ""])
+        lines.append("| " + " | ".join(cols) + " |")
+        lines.append("| " + " | ".join(["---"] * len(cols)) + " |")
+        for row in task_deltas:
+            formatted = []
+            for c in cols:
+                v = row[c]
+                if c in {"task", "role"}:
+                    formatted.append(str(v))
+                elif c.endswith("_pp"):
+                    formatted.append(_fmt_num(v, signed=True))
+                else:
+                    formatted.append(_fmt_num(v))
+            lines.append("| " + " | ".join(formatted) + " |")
+
+    lines.extend(
+        [
+            "",
+            f"## 4. Pairwise Two-Sided Paired t-Tests (alpha = {alpha:.3f})",
+            "",
+            f"| Metric | Comparison (A − B) | n | Mean Diff (pp) | {ci_pct}% CI (pp) | t | p (raw) | p (Holm) | p (BH) | Cohen's d_z | Backend |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | --- |",
+        ]
+    )
+    for r in pairwise:
+        comp = f"`{r.method_a}` − `{r.method_b}`"
+        if r.status == "insufficient_seeds":
+            lines.append(
+                f"| {r.metric} | {comp} | {r.n_pairs} | N/A | N/A | N/A | N/A | N/A | N/A | N/A | {r.backend} |"
+            )
+            continue
+        diff_pp = r.mean_diff * 100.0 if r.mean_diff is not None else None
+        ci_str = (
+            f"[{r.ci_low * 100.0:+.2f}, {r.ci_high * 100.0:+.2f}]"
+            if r.ci_low is not None and r.ci_high is not None
+            else "N/A"
+        )
+        t_str = (
+            "inf"
+            if (r.t_stat is not None and math.isinf(r.t_stat) and r.t_stat > 0)
+            else "-inf"
+            if (r.t_stat is not None and math.isinf(r.t_stat) and r.t_stat < 0)
+            else _fmt_num(r.t_stat, 3)
+        )
+        lines.append(
+            f"| {r.metric} | {comp} | {r.n_pairs} | {_fmt_num(diff_pp, signed=True)} | "
+            f"{ci_str} | {t_str} | {_fmt_p(r.p_value)} | {_fmt_p(r.p_holm)} | "
+            f"{_fmt_p(r.p_bh)} | {_fmt_num(r.cohens_dz, 2)} | {r.backend} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## 5. Memory Efficiency Summary (AA Gain per MB)",
+            "",
+            "| Method | Baseline Ref | AA (%) | AA Gain (pp) | Persistent Mem (MB) | Δ Mem (MB) | AA Gain / MB (pp/MB) | Peak GPU (MB) | Peak CPU RSS (MB) |",
+            "| --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |",
+        ]
+    )
+    for row in memory_eff:
+        lines.append(
+            f"| `{row['method']}` | `{row['baseline_ref']}` | {_fmt_num(row['aa_mean_pct'])} | "
+            f"{_fmt_num(row['aa_gain_pp'], signed=True)} | "
+            f"{_fmt_num(row['persistent_memory_mb'], 4)} | "
+            f"{_fmt_num(row['delta_memory_mb'], 4, signed=True)} | "
+            f"{_fmt_num(row['aa_gain_per_mb'], 2)} | "
+            f"{_fmt_num(row['peak_gpu_mb'], 1)} | {_fmt_num(row['peak_cpu_rss_mb'], 1)} |"
+        )
+
+    lines.extend(
+        [
+            "",
+            "## Notes",
+            "",
+            "- Accuracies are stored internally as fractions in `[0, 1]` matching `hippocortex.utils.metrics.ResultMatrix` and displayed as percentages.",
+            "- With `n = 3` seeds (`df = 2`), paired t-tests have low statistical power; report confidence intervals and Cohen's `d_z` alongside adjusted p-values.",
+            "- Single-seed methods (`n = 1`) omit sample standard deviation and paired test statistics rather than failing.",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def render_latex_table(
+    summaries: Dict[str, MethodSummary],
+    memory_eff: Sequence[Dict[str, Any]],
+) -> str:
+    """Render a publication-ready LaTeX ``booktabs`` table."""
+    mem_by_method = {row["method"]: row for row in memory_eff}
+    lines: List[str] = [
+        "% Generated by scripts/stage1_stats_report.py (requires \\usepackage{booktabs})",
+        r"\begin{table}[t]",
+        r"\centering",
+        r"\caption{Stage 1 Split-CIFAR100 multi-seed summary (mean $\pm$ sample std, in \%).}",
+        r"\label{tab:stage1-multiseed}",
+        r"\begin{tabular}{lrrrrrrrr}",
+        r"\toprule",
+        r"Method & $n$ & AA & AIA & FM & BWT & Old & New & Mem (MB) \\",
+        r"\midrule",
+    ]
+    for ms in summaries.values():
+        mem_val = mem_by_method.get(ms.method, {}).get("persistent_memory_mb")
+        mem_str = f"{mem_val:.2f}" if mem_val is not None else "--"
+        lines.append(
+            f"{_latex_escape(ms.method)} & {len(ms.seeds)} & "
+            f"{_summary_stat_latex(ms.aa)} & {_summary_stat_latex(ms.aia)} & "
+            f"{_summary_stat_latex(ms.fm)} & {_summary_stat_latex(ms.bwt)} & "
+            f"{_summary_stat_latex(ms.old_acc)} & {_summary_stat_latex(ms.new_acc)} & "
+            f"{mem_str} \\\\"
+        )
+    lines.extend(
+        [
+            r"\bottomrule",
+            r"\end{tabular}",
+            r"\end{table}",
+            "",
+        ]
+    )
+    return "\n".join(lines)
+
+
+def _write_csv(path: Path, rows: Sequence[Dict[str, Any]], fieldnames: Sequence[str]) -> None:
+    with path.open("w", newline="", encoding="utf-8") as f:
+        writer = csv.DictWriter(f, fieldnames=fieldnames, extrasaction="ignore")
+        writer.writeheader()
+        writer.writerows(rows)
+
+
+def build_json_payload(
+    summaries: Dict[str, MethodSummary],
+    pairwise: Sequence[PairedTestResult],
+    tradeoff: Sequence[Dict[str, Any]],
+    task_deltas: Sequence[Dict[str, Any]],
+    memory_eff: Sequence[Dict[str, Any]],
+    *,
+    alpha: float,
+    source_label: str,
+) -> Dict[str, Any]:
+    def _stat_dict(st: SummaryStat, scale: float = 100.0) -> Dict[str, Any]:
+        return {
+            "n": st.n,
+            "mean": round(st.mean * scale, 6) if st.mean is not None else None,
+            "std": round(st.std * scale, 6) if st.std is not None else None,
+        }
+
+    methods_out: Dict[str, Any] = {}
+    for name, ms in summaries.items():
+        methods_out[name] = {
+            "seeds": ms.seeds,
+            "num_tasks": ms.num_tasks,
+            "metrics_pct": {
+                "AA": _stat_dict(ms.aa),
+                "AIA": _stat_dict(ms.aia),
+                "FM": _stat_dict(ms.fm),
+                "BWT": _stat_dict(ms.bwt),
+                "TIL": _stat_dict(ms.til),
+                "Old": _stat_dict(ms.old_acc),
+                "New": _stat_dict(ms.new_acc),
+            },
+            "memory": {
+                "persistent_mb": _stat_dict(ms.memory_mb, scale=1.0),
+                "peak_gpu_mb": _stat_dict(ms.peak_gpu_mb, scale=1.0),
+                "peak_cpu_rss_mb": _stat_dict(ms.peak_cpu_rss_mb, scale=1.0),
+            },
+            "per_seed": [
+                {
+                    "seed": sm.seed,
+                    "AA_pct": round(sm.aa * 100.0, 6),
+                    "AIA_pct": round(sm.aia * 100.0, 6),
+                    "FM_pct": round(sm.fm * 100.0, 6),
+                    "BWT_pct": round(sm.bwt * 100.0, 6) if sm.bwt is not None else None,
+                    "TIL_pct": round(sm.til * 100.0, 6) if sm.til is not None else None,
+                    "Old_pct": round(sm.old_acc * 100.0, 6) if sm.old_acc is not None else None,
+                    "New_pct": round(sm.new_acc * 100.0, 6),
+                    "memory_mb": sm.memory_mb,
+                    "peak_gpu_mb": sm.peak_gpu_mb,
+                    "peak_cpu_rss_mb": sm.peak_cpu_rss_mb,
+                }
+                for sm in ms.seed_metrics
+            ],
+        }
+
+    pairwise_out = [
+        {
+            "metric": r.metric,
+            "method_a": r.method_a,
+            "method_b": r.method_b,
+            "common_seeds": list(r.common_seeds),
+            "n_pairs": r.n_pairs,
+            "df": r.df,
+            "mean_diff_pp": round(r.mean_diff * 100.0, 6) if r.mean_diff is not None else None,
+            "std_diff_pp": round(r.std_diff * 100.0, 6) if r.std_diff is not None else None,
+            "ci_low_pp": round(r.ci_low * 100.0, 6) if r.ci_low is not None else None,
+            "ci_high_pp": round(r.ci_high * 100.0, 6) if r.ci_high is not None else None,
+            "t_stat": (
+                None
+                if r.t_stat is None
+                else ("inf" if math.isinf(r.t_stat) and r.t_stat > 0 else "-inf" if math.isinf(r.t_stat) else round(r.t_stat, 6))
+            ),
+            "p_value": r.p_value,
+            "p_holm": r.p_holm,
+            "p_bh": r.p_bh,
+            "cohens_dz": round(r.cohens_dz, 6) if r.cohens_dz is not None else None,
+            "alpha": r.alpha,
+            "significant_raw": r.significant_raw,
+            "significant_holm": r.significant_holm,
+            "significant_bh": r.significant_bh,
+            "backend": r.backend,
+            "status": r.status,
+        }
+        for r in pairwise
+    ]
+
+    return {
+        "source": source_label,
+        "alpha": alpha,
+        "units": {"accuracy": "percent", "differences": "percentage_points", "memory": "MiB"},
+        "methods": methods_out,
+        "tradeoff_diagnostics": list(tradeoff),
+        "task_deltas": list(task_deltas),
+        "pairwise_tests": pairwise_out,
+        "memory_efficiency": list(memory_eff),
+    }
+
+
+def export_reports(
+    out_dir: Path,
+    fmt: str,
+    summaries: Dict[str, MethodSummary],
+    pairwise: Sequence[PairedTestResult],
+    tradeoff: Sequence[Dict[str, Any]],
+    task_deltas: Sequence[Dict[str, Any]],
+    memory_eff: Sequence[Dict[str, Any]],
+    *,
+    alpha: float,
+    source_label: str,
+) -> List[Path]:
+    """Write requested report files to ``out_dir`` and return their paths."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    written: List[Path] = []
+    formats = {"md", "latex", "csv", "json"} if fmt == "all" else {fmt}
+
+    if "md" in formats:
+        md_path = out_dir / "report.md"
+        md_path.write_text(
+            render_markdown_report(
+                summaries, pairwise, tradeoff, task_deltas, memory_eff,
+                alpha=alpha, source_label=source_label,
+            ),
+            encoding="utf-8",
+        )
+        written.append(md_path)
+
+    if "latex" in formats:
+        tex_path = out_dir / "report_table.tex"
+        tex_path.write_text(render_latex_table(summaries, memory_eff), encoding="utf-8")
+        written.append(tex_path)
+
+    if "csv" in formats:
+        summary_rows = [
+            {
+                "method": ms.method,
+                "seeds": ",".join(str(s) for s in ms.seeds),
+                "n_seeds": len(ms.seeds),
+                "num_tasks": ms.num_tasks,
+                "AA_mean_pct": round(ms.aa.mean * 100.0, 4) if ms.aa.mean is not None else "",
+                "AA_std_pct": round(ms.aa.std * 100.0, 4) if ms.aa.std is not None else "",
+                "AIA_mean_pct": round(ms.aia.mean * 100.0, 4) if ms.aia.mean is not None else "",
+                "AIA_std_pct": round(ms.aia.std * 100.0, 4) if ms.aia.std is not None else "",
+                "FM_mean_pct": round(ms.fm.mean * 100.0, 4) if ms.fm.mean is not None else "",
+                "FM_std_pct": round(ms.fm.std * 100.0, 4) if ms.fm.std is not None else "",
+                "BWT_mean_pct": round(ms.bwt.mean * 100.0, 4) if ms.bwt.mean is not None else "",
+                "BWT_std_pct": round(ms.bwt.std * 100.0, 4) if ms.bwt.std is not None else "",
+                "TIL_mean_pct": round(ms.til.mean * 100.0, 4) if ms.til.mean is not None else "",
+                "TIL_std_pct": round(ms.til.std * 100.0, 4) if ms.til.std is not None else "",
+                "Old_mean_pct": round(ms.old_acc.mean * 100.0, 4) if ms.old_acc.mean is not None else "",
+                "Old_std_pct": round(ms.old_acc.std * 100.0, 4) if ms.old_acc.std is not None else "",
+                "New_mean_pct": round(ms.new_acc.mean * 100.0, 4) if ms.new_acc.mean is not None else "",
+                "New_std_pct": round(ms.new_acc.std * 100.0, 4) if ms.new_acc.std is not None else "",
+            }
+            for ms in summaries.values()
+        ]
+        summary_csv = out_dir / "summary.csv"
+        _write_csv(
+            summary_csv,
+            summary_rows,
+            [
+                "method", "seeds", "n_seeds", "num_tasks",
+                "AA_mean_pct", "AA_std_pct", "AIA_mean_pct", "AIA_std_pct",
+                "FM_mean_pct", "FM_std_pct", "BWT_mean_pct", "BWT_std_pct",
+                "TIL_mean_pct", "TIL_std_pct", "Old_mean_pct", "Old_std_pct",
+                "New_mean_pct", "New_std_pct",
+            ],
+        )
+        written.append(summary_csv)
+
+        payload = build_json_payload(
+            summaries, pairwise, tradeoff, task_deltas, memory_eff,
+            alpha=alpha, source_label=source_label,
+        )
+        pairwise_csv = out_dir / "pairwise_stats.csv"
+        _write_csv(
+            pairwise_csv,
+            payload["pairwise_tests"],
+            [
+                "metric", "method_a", "method_b", "n_pairs", "df",
+                "mean_diff_pp", "std_diff_pp", "ci_low_pp", "ci_high_pp",
+                "t_stat", "p_value", "p_holm", "p_bh", "cohens_dz",
+                "significant_raw", "significant_holm", "significant_bh",
+                "backend", "status",
+            ],
+        )
+        written.append(pairwise_csv)
+
+        if task_deltas:
+            deltas_csv = out_dir / "task_deltas.csv"
+            _write_csv(deltas_csv, task_deltas, list(task_deltas[0].keys()))
+            written.append(deltas_csv)
+
+        mem_csv = out_dir / "memory_efficiency.csv"
+        _write_csv(
+            mem_csv,
+            memory_eff,
+            [
+                "method", "baseline_ref", "aa_mean_pct", "aa_gain_pp",
+                "persistent_memory_mb", "delta_memory_mb", "aa_gain_per_mb",
+                "peak_gpu_mb", "peak_cpu_rss_mb",
+            ],
+        )
+        written.append(mem_csv)
+
+    if "json" in formats:
+        json_path = out_dir / "report.json"
+        payload = build_json_payload(
+            summaries, pairwise, tradeoff, task_deltas, memory_eff,
+            alpha=alpha, source_label=source_label,
+        )
+        json_path.write_text(json.dumps(payload, indent=2) + "\n", encoding="utf-8")
+        written.append(json_path)
+
+    return written
+
+
+# ---------------------------------------------------------------------------
 # Built-in synthetic 3-seed demo matrices (offline, no W&B required)
 # ---------------------------------------------------------------------------
 
@@ -1167,10 +1764,30 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
         parser.error(f"--alpha must be in (0, 1), got {args.alpha}")
 
     runs = build_demo_runs() if args.demo else load_runs(args.input)
+    source_label = "demo" if args.demo else str(args.input)
     summaries = aggregate_methods(runs)
     pairwise = run_pairwise_comparisons(summaries, metrics=("AA", "FM"), alpha=args.alpha)
+    tradeoff = build_tradeoff_diagnostics(summaries)
+    task_deltas = build_task_delta_table(summaries)
+    memory_eff = build_memory_efficiency_table(summaries)
+
     _print_summary(summaries)
     _print_pairwise(pairwise, args.alpha)
+
+    written = export_reports(
+        args.out_dir,
+        args.format,
+        summaries,
+        pairwise,
+        tradeoff,
+        task_deltas,
+        memory_eff,
+        alpha=args.alpha,
+        source_label=source_label,
+    )
+    print("\nWrote report artifacts:")
+    for path in written:
+        print(f"  - {path}")
     return 0
 
 
