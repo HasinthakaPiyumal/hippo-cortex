@@ -474,6 +474,22 @@ def trace_transport():
     return "Affine mean and covariance with additive noise"
 
 
+def trace_relocation():
+    trace = LowRankStats(rank=3)
+    g = torch.Generator().manual_seed(55)
+    for label in (0, 1):
+        trace.update(label, torch.randn(64, 8, generator=g))
+    before = trace.covariance(0)
+    untouched = [t.clone() for t in trace.store[1]]
+    target = torch.linspace(-1, 1, 8)
+    trace.move(0, target, cov_scale=.25)
+    torch.testing.assert_close(trace.store[0][0], target)
+    torch.testing.assert_close(trace.covariance(0), .25 * before)
+    for actual, expected in zip(trace.store[1], untouched):
+        torch.testing.assert_close(actual, expected)
+    return "Quarter covariance with neighboring class unchanged"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -497,6 +513,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "Trace relocation": trace_relocation,
         "Trace transport": trace_transport,
         "Projection inputs": projection_inputs,
         "Projector rank": projection_rank,
