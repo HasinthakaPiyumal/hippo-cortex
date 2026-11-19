@@ -10,6 +10,7 @@ Every component is imported from the repository and used read-only, on synthetic
   param null space    ParamNullSpace: collection and SVD time, null dimensions from the knee,
                       covariance + projector memory, update norm kept per eta
   lowrank stats       LowRankStats (the PPCA trace) per rank: bytes, covariance error, sampling
+  drift map           fit_drift_map per ridge: solve time, conditioning, recovery, trace shrinkage
 
 --quick needs no dataset, checkpoint or GPU. Its backbone is TinyDefocus, which has no
 IntermReaders, so ParamNullSpace runs on a two-block, 32-d Vim-small instead. Without --quick
@@ -36,7 +37,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from hippocortex.cl.null_space_projector import NullSpaceProjector
 from hippocortex.cl.param_null_space import ParamNullSpace, adaptive_threshold, batch_cov
-from hippocortex.cl.sleep import LowRankStats
+from hippocortex.cl.sleep import LowRankStats, fit_drift_map
 from hippocortex.models.backbone import MambaBackbone, _build_vim_small
 from hippocortex.models.fake_defocus import TinyDefocus
 
@@ -48,6 +49,8 @@ VIM_SMALL_TOKENS = 197  # 14 x 14 patches + cls token at 224 px
 FEATURE_DIM = 384  # synthetic features: Vim-small's pre-logits width
 LOWRANK_RANKS = (4, 8, 16, 32, 64)
 CLASS_IMAGES = 500  # training images per Split-CIFAR100 class
+TASK_CLASSES = 10  # classes per task
+N_TASKS = 10  # a task-0 trace goes through the drift maps of the N_TASKS - 1 later tasks
 
 
 # ── arguments ──────────────────────────────────────────────────────────────────
@@ -329,7 +332,7 @@ def profile_param_null_space(backbone: MambaBackbone, name: str, config: dict, e
             "memory": memory, "projection_strength": strength}
 
 
-# ── sleep: PPCA traces ─────────────────────────────────────────────────────────
+# ── sleep: PPCA traces, drift map ──────────────────────────────────────────────
 
 
 def profile_lowrank_stats(seed: int, device: torch.device, warmup: int, repeats: int) -> dict:
@@ -351,6 +354,50 @@ def profile_lowrank_stats(seed: int, device: torch.device, warmup: int, repeats:
     full = 4 * (FEATURE_DIM + FEATURE_DIM * (FEATURE_DIM + 1) // 2)  # SleepPhase.memory_bytes, class_full
     return {"feature_dim": FEATURE_DIM, "class_images": CLASS_IMAGES, "samples": samples,
             "full_covariance_bytes_per_class": full, "ranks": rows}
+
+
+def profile_drift_map(ridges: list[float], seed: int, device: torch.device, warmup: int, repeats: int) -> dict:
+    """
+    fit_drift_map on one task's features before / after a known drift: a contraction of up to
+    15% along random directions, a slight rotation, a shift and change no affine map explains.
+    """
+    gen = torch.Generator().manual_seed(seed)
+    d, n = FEATURE_DIM, TASK_CLASSES * CLASS_IMAGES
+    old = _features(n, d, 96.0, gen) + torch.randn(d, generator=gen)
+    q, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+    a_true = (q * torch.linspace(1.0, 0.85, d)) @ q.T + 0.02 * torch.randn(d, d, generator=gen) / math.sqrt(d)
+    b_true = 0.1 * torch.randn(d, generator=gen)
+    new = old @ a_true + b_true + 0.02 * torch.randn(n, d, generator=gen)
+    old, new, a_true, b_true = old.to(device), new.to(device), a_true.to(device), b_true.to(device)
+
+    xc = (old - old.mean(0)).double()
+    xtx = xc.T @ xc
+    sigma = xtx / (n - 1)
+    eye = torch.eye(d, dtype=torch.float64, device=device)
+    steps = N_TASKS - 1
+
+    def trace_ratios(a: Tensor) -> tuple[float, float]:
+        """tr(A^T S A) / tr(S) after one and after `steps` pushes of the covariance S."""
+        a, cov, out = a.double(), sigma, []
+        for _ in range(steps):
+            cov = a.T @ cov @ a
+            out.append(float(torch.trace(cov) / torch.trace(sigma)))
+        return out[0], out[-1]
+
+    rows = []
+    for ridge in ridges:
+        timing = _latency(lambda: fit_drift_map(old, new, ridge), warmup, repeats, device)
+        a, b = fit_drift_map(old, new, ridge)
+        lam = ridge * xtx.diagonal().sum() / d  # fit_drift_map's scale-free ridge
+        one, final = trace_ratios(a)
+        rows.append({"ridge": ridge, "solve": timing, "condition_number": float(torch.linalg.cond(xtx + lam * eye)),
+                     "residual_rmse": float((new - (old @ a + b)).square().mean().sqrt()),
+                     "a_relative_error": float((a - a_true).norm() / a_true.norm()),
+                     "b_relative_error": float((b - b_true).norm() / b_true.norm()),
+                     "trace_ratio_1_step": one, "trace_ratio_final": final})
+    true_one, true_final = trace_ratios(a_true)
+    return {"feature_dim": d, "samples": n, "steps": steps,
+            "true_map": {"trace_ratio_1_step": true_one, "trace_ratio_final": true_final}, "ridges": rows}
 
 
 # ── report ─────────────────────────────────────────────────────────────────────
@@ -413,13 +460,23 @@ def _markdown(report: dict) -> str:
                   [[f"{r['eta']:.2f}", f"{r['retained_update_norm']:.4f}", f"{r['predicted_retained_update_norm']:.4f}",
                     f"{r['null_space_share']:.4f}"] for r in pns["projection_strength"]])
 
-    ls = report["lowrank_stats"]
+    ls, dm = report["lowrank_stats"], report["drift_map"]
     out += ["## PPCA traces (LowRankStats)", "",
             f"{ls['class_images']} features of one {ls['feature_dim']}-d class, {ls['samples']} samples drawn; "
             f"a full covariance (class_full) is {ls['full_covariance_bytes_per_class']:,} bytes per class.", ""]
     out += _table(["Rank", "Bytes / class", "Bytes, 100 classes", "Covariance error", "fit p50", "sample p50"],
                   [[r["rank"], f"{r['bytes_per_class']:,}", f"{r['bytes_100_classes']:,}",
                     f"{r['relative_covariance_error']:.4f}", _ms(r["fit"]), _ms(r["sample"])] for r in ls["ranks"]])
+    out += ["## Drift map (fit_drift_map)", "",
+            f"{dm['samples']} features of one task before / after a known affine drift. Trace ratio = "
+            f"tr(A^T S A) / tr(S) after one push and after {dm['steps']} (a task-0 trace in a 10-task run).", ""]
+    out += _table(["Ridge", "solve p50", "Condition", "Residual RMSE", "A error", "b error", "Trace ratio, 1",
+                   f"Trace ratio, {dm['steps']}"],
+                  [[f"{r['ridge']:g}", _ms(r["solve"]), f"{r['condition_number']:.1f}", f"{r['residual_rmse']:.4f}",
+                    f"{r['a_relative_error']:.4f}", f"{r['b_relative_error']:.4f}", f"{r['trace_ratio_1_step']:.4f}",
+                    f"{r['trace_ratio_final']:.4f}"] for r in dm["ridges"]]
+                  + [["true map", "", "", "", "", "", f"{dm['true_map']['trace_ratio_1_step']:.4f}",
+                      f"{dm['true_map']['trace_ratio_final']:.4f}"]])
     return "\n".join(out)
 
 
@@ -443,6 +500,7 @@ def profile(args: argparse.Namespace) -> dict:
         "param_null_space": profile_param_null_space(backbones[reader_name], reader_name, reader_config, args.etas,
                                                      args.seed, device, warmup, repeats),
         "lowrank_stats": profile_lowrank_stats(args.seed, device, warmup, repeats),
+        "drift_map": profile_drift_map(args.ridges, args.seed, device, warmup, repeats),
     }
 
 
