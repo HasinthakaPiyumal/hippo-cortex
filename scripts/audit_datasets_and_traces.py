@@ -490,6 +490,20 @@ def trace_relocation():
     return "Quarter covariance with neighboring class unchanged"
 
 
+def cvae_gradients():
+    with torch.random.fork_rng(devices=[]):
+        torch.manual_seed(28)
+        model = SWRGenerator(8, latent_dim=4, n_tasks=2)
+        x = torch.randn(16, 8)
+        rec, mu, logvar = model(x, 1)
+        model.elbo_loss(rec, x, mu, logvar).backward()
+        for name, parameter in model.named_parameters():
+            check(parameter.grad is not None and torch.isfinite(parameter.grad).all(), name)
+        grad = model.task_embedding.weight.grad
+        check(grad[0].count_nonzero() == 0 and grad[1].norm() > 0, "task gradient leakage")
+    return "Finite gradients and isolated embedding rows"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -513,6 +527,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "CVAE gradients": cvae_gradients,
         "Trace relocation": trace_relocation,
         "Trace transport": trace_transport,
         "Projection inputs": projection_inputs,
