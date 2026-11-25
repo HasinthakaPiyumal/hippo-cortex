@@ -77,7 +77,7 @@ def main() -> None:
     for method_name, seed_metrics in all_metrics.items():
         for sm in seed_metrics:
             # Reconstruct matrix for validation (simplified)
-            print(f"  ✓ {method_name} seed {sm.seed}: {sm.num_tasks} tasks, "
+            print(f"  OK {method_name} seed {sm.seed}: {sm.num_tasks} tasks, "
                   f"AA={[f'{a:.3f}' for a in sm.aa]}")
 
     # Step 3: Aggregate metrics
@@ -113,8 +113,8 @@ def main() -> None:
 
         alpha = 0.05
         significant = p_adj < alpha
-        print(f"    Result:         {'✓ Significant' if significant else '✗ Not significant'} "
-              f"(α={alpha})")
+        result_str = 'Significant' if significant else 'Not significant'
+        print(f"    Result:         [{result_str}] (alpha={alpha})")
 
     # Step 5: Export reports
     print("\n[Step 5] Exporting reports to multiple formats...")
@@ -124,18 +124,18 @@ def main() -> None:
         # Markdown
         md_path = out_dir / "report.md"
         export_markdown(aggregated, alpha=0.05, out_path=md_path, pairwise_stats=None)
-        print(f"  ✓ Markdown report: {len(md_path.read_text())} bytes")
+        print(f"  [MD] Markdown report: {len(md_path.read_text())} bytes")
 
         # CSV
         csv_path = out_dir / "report.csv"
         export_csv(aggregated, csv_path)
-        print(f"  ✓ CSV export: {len(csv_path.read_text())} bytes")
+        print(f"  [CSV] CSV export: {len(csv_path.read_text())} bytes")
 
         # JSON
         json_path = out_dir / "report.json"
         export_json(aggregated, json_path)
         json_size = len(json_path.read_text())
-        print(f"  ✓ JSON export: {json_size} bytes")
+        print(f"  [JSON] JSON export: {json_size} bytes")
 
         # Show JSON structure
         with open(json_path) as f:
@@ -148,10 +148,10 @@ def main() -> None:
     print("\n" + "=" * 70)
     print("Summary")
     print("=" * 70)
-    print(f"✓ Processed {len(aggregated)} methods × {list(all_metrics.values())[0].__len__()} seeds")
-    print(f"✓ Computed AA, AIA, FM, BWT, TIL, New-task accuracy")
-    print(f"✓ Performed paired t-tests with Holm-Bonferroni correction")
-    print(f"✓ Exported Markdown, CSV, JSON reports")
+    print(f"[OK] Processed {len(aggregated)} methods x {list(all_metrics.values())[0].__len__()} seeds")
+    print(f"[OK] Computed AA, AIA, FM, BWT, TIL, New-task accuracy")
+    print(f"[OK] Performed paired t-tests with Holm-Bonferroni correction")
+    print(f"[OK] Exported Markdown, CSV, JSON reports")
     print("\nKey takeaways:")
     print("  - Use --demo flag on stage1_stats_report.py for quick validation")
     print("  - Load result matrices from JSON/CSV with auto-detection")
