@@ -504,6 +504,19 @@ def cvae_gradients():
     return "Finite gradients and isolated embedding rows"
 
 
+def ppca_sampling():
+    trace = LowRankStats(rank=4)
+    trace.update(0, torch.randn(80, 12, generator=torch.Generator().manual_seed(81)))
+    g = torch.Generator().manual_seed(12)
+    state = torch.get_rng_state()
+    first = trace.sample(0, 32, g)
+    second = trace.sample(0, 32, g)
+    replay = trace.sample(0, 32, g.manual_seed(12))
+    check(torch.equal(first, replay) and not torch.equal(first, second), "generator sequence")
+    check(torch.equal(state, torch.get_rng_state()), "global RNG consumed")
+    return "Repeatable draws without global RNG changes"
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     source = parser.add_mutually_exclusive_group(required=True)
@@ -527,6 +540,7 @@ def main():
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
+        "PPCA sampling": ppca_sampling,
         "CVAE gradients": cvae_gradients,
         "Trace relocation": trace_relocation,
         "Trace transport": trace_transport,
