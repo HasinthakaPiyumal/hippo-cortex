@@ -89,3 +89,35 @@ For a Gaussian update of a parameter with `n` input directions, projection keeps
 null direction moves only 1.7 times as far as a protected one. 95% of the kept energy lies in the
 null space only because it has seven times as many directions. The profiler's eta table compares
 this prediction with `ParamNullSpace.project`.
+
+## Shared-head logit replay
+
+The shared classifier sees only classes registered through the current task during the awake
+cross-entropy step. At task start, the trainer snapshots it as a frozen `old_head`. In each joint
+step, for every earlier task in the buffer, replay draws as many hidden states as the batch has
+images from the SWR generator, conditioned on that task's `StatsBuffer` statistics, under
+`no_grad`. The states do not depend on the backbone, so only the shared head gets a gradient:
+`replay_weight * T^2 * KL(softmax(old_head(h)[:, :K] / T) || softmax(head(h)[:, :K] / T))`, with
+`T = replay_temperature` (default 2; `T^2` keeps the gradient on the cross-entropy's scale).
+`replay_kd_classes="old"` sets `K` to the classes seen before the task. A softmax over those alone
+does not change when all old logits drop together, which is how the current task's cross-entropy
+lowers them; `"seen"` also includes the current task's columns, so the teacher keeps the new
+classes as unlikely on old states as they were at task start.
+
+Replay is absent on task zero, with per-task heads, or when replay weight is zero. Warmup (Phase 1)
+already runs the cross-entropy over every seen class, so it lowers the old classes' logits, but it
+has no replay term. The teacher is snapshotted before warmup and only the joint phase distils back
+toward it, so a longer warmup lets the old columns drift for longer before replay acts. With
+`null_space: param` the warmup's backbone updates are projected as well.
+
+## Persistent continual-learning memory
+
+| Method | Persistent state | Size on Vim-small | Main use |
+|---|---|---|---|
+| Mamba-CL `ParamNullSpace` | Per-parameter input covariances, summed over tasks, then their projectors | 216 matrices of 768 x 768: 510 MB float32, plus 510 MB of projectors; constant in the number of tasks | Protects directions of each trainable parameter's observed inputs |
+| Inf-SSM | A frozen previous model | One copy of the network (25.4 M encoder parameters, ~102 MB float32), plus one extra forward pass per training step | Penalises the Grassmann distance between the current and old per-token (A, C) observability subspaces |
+| PPCA replay (`LowRankStats`) | Per-class mean, top eigenvectors and eigenvalues, residual diagonal | 27,712 bytes per class at rank 16 and 384-d: 2.8 MB for 100 classes, linear in classes | Generates feature samples for shared-head retraining without retaining images or raw features |
+
+These memories preserve different objects: parameter-input statistics, a full previous network,
+and compact per-class feature distributions, respectively. HippoCortex keeps the first in its
+trainer (`null_space: param`, the default) and the third in its sleep phase.
