@@ -142,3 +142,20 @@ a constant RGB patch for CIFAR and a seeded non-square image for ImageNet-R.
 They exercise preprocessing without reading research images. For Caltech,
 the audit compares the combined task indices with every retained image index
 to catch omissions and duplicate assignments within a class.
+
+## Projection and replay regression checks
+
+| Fixture | What a failure can reveal |
+|---|---|
+| Projection geometry | A protected component survives, a free direction changes, or applying the projection twice changes the result. |
+| Projector rank | Zero input consumes rank, weak directions survive the 99% cutoff, or new updates displace the first two protected axes after saturation. |
+| Projection inputs | Projecting a transposed gradient changes its values in place, loses precision or accepts the wrong feature width. |
+| Trace transport | The transformed mean or full-rank covariance differs from directly mapping the samples and adding the specified noise covariance. |
+| Trace relocation | Scaling the covariance misses the residual diagonal or alters a second class. |
+| PPCA sampling | Drawing samples consumes the global CPU random stream or resetting the supplied generator fails to reproduce the batch. |
+| CVAE gradients | A parameter has missing or nonfinite gradients, or an unused task embedding receives an update signal. |
+
+These checks create fresh CPU objects. The backward pass uses a small random
+batch without an optimizer step. No checkpoint, training data or experiment
+configuration is required. The transport comparison uses full rank to isolate
+the affine calculation from approximation error.
