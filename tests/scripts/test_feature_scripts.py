@@ -120,3 +120,35 @@ def test_swr_check_rejects_a_missing_task(tmp_path):
     synthetic_feats(tmp_path, n_tasks=1)
     with pytest.raises(SystemExit, match="not in"):
         check.main(["--feats", str(tmp_path), "--train-task", "4", "--epochs", "1"])
+
+
+# ── sleep_head_experiment ────────────────────────────────────────────────────
+
+sleep_exp = load_script("sleep_head_experiment")
+
+
+def test_sleep_head_experiment_runs_every_variant(tmp_path):
+    g = torch.Generator().manual_seed(0)
+    centres = torch.randn(100, 16, generator=g) * 3
+    for split, k in (("train", 6), ("test", 2)):
+        y = torch.arange(100).repeat_interleave(k)
+        x = centres[y] + torch.randn(len(y), 16, generator=g)
+        torch.save({"feats": x.half(), "labels": y, "task_ids": y // 10}, tmp_path / f"{split}.pt")
+    res = sleep_exp.main(["--feats", str(tmp_path), "--awake-epochs", "1", "--sleep-steps", "3",
+                          "--samples-per-class", "4", "--cvae-epochs", "1", "--cvae-replay-per-class", "2",
+                          "--latent-dim", "4", "--rank", "2"])
+    assert set(res["summary"]) == set(sleep_exp.VARIANTS)
+    for s in res["summary"].values():
+        assert 0.0 <= s["AA"] <= 1.0 and 0.0 <= s["TIL"] <= 1.0
+    assert len(res["acc"]["none"]["cil"]) == 10 and len(res["acc"]["none"]["cil"][-1]) == 10
+    assert res["memory"]["class_stats_bytes"] == 100 * 16 * 2 * 4
+    assert (tmp_path / "sleep_head_experiment.json").exists()
+
+
+def test_lowrank_stats_reproduce_the_covariance():
+    g = torch.Generator().manual_seed(1)
+    x = torch.randn(4000, 6, generator=g) @ torch.randn(6, 6, generator=g)
+    st = sleep_exp.LowRankStats(rank=6)
+    st.update(0, x)
+    s = st.sample(0, 20000, g)
+    torch.testing.assert_close(torch.cov(s.T), torch.cov(x.T), rtol=0.1, atol=0.1)
