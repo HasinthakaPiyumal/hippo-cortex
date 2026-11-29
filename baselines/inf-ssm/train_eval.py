@@ -18,6 +18,11 @@ Protocol (as in the official scripts):
 
 `--cl_method seq` drops the penalty (sequential fine-tuning). `--cl_method mamba_cl` replaces it with
 Mamba-CL's null-space projection (mamba_cl.py), so Mamba-CL runs under this same protocol.
+`--cl_method hippocortex` is HippoCortex: Mamba-CL's null-space projection for the backbone (awake) plus a sleep phase
+after every task (hippocortex/cl/sleep.py) that stores a compressed per-class memory trace of the task's features and
+replays generated features of every class seen so far into copies of the shared head. The training head is never
+changed by the sleep, so its accuracy (the usual AA / FM / ...) is exactly Mamba-CL's; every sleep variant is reported
+next to it as sleep/<variant>/AA etc. `--sleep true` adds the same sleep phase to any other --cl_method (e.g. seq).
 `--optim mamba_cl` swaps in Mamba-CL's own optimisation (Adam lr 2e-4 with the head at x50 and no weight decay, 5e-5 elsewhere,
 no per-task LR scaling, no warmup, LR x0.1 at 50%/80% of the epochs); the rest of the protocol is unchanged.
 """
@@ -87,11 +92,21 @@ def get_args():
     p.add_argument('--finetune', default='hf', help="task-0 checkpoint path; 'hf' = the authors' one for this benchmark and seed; "
                                                    "'vim_small_in1k' = ImageNet Vim-small weights (use with --full_run); 'none' = random init")
     p.add_argument('--full_run', action='store_true', help='also train task 0 (with --cl_method seq semantics, no old model)')
-    p.add_argument('--cl_method', default='reg', choices=('reg', 'seq', 'mamba_cl'),
-                   help='reg = Inf-SSM, seq = plain sequential fine-tuning, mamba_cl = Mamba-CL null-space projection (mamba_cl.py)')
+    p.add_argument('--cl_method', default='reg', choices=('reg', 'seq', 'mamba_cl', 'hippocortex'),
+                   help='reg = Inf-SSM, seq = plain sequential fine-tuning, mamba_cl = Mamba-CL null-space projection (mamba_cl.py), '
+                        'hippocortex = mamba_cl + the sleep phase (hippocortex/cl/sleep.py)')
     p.add_argument('--reg_mode', default='inf_ssm', choices=('inf_ssm', 'mse'))
     p.add_argument('--reg_lambda', type=float, default=None, help='default: the paper value for this benchmark')
     p.add_argument('--null_eta', type=float, default=0.95, help='mamba_cl: weight of the null-space projection (Mamba-CL: 0.95, 0.90 for 10-split ImageNet-R)')
+    # HippoCortex sleep phase (on by default with --cl_method hippocortex)
+    p.add_argument('--sleep', type=str2bool, default=None, help='run the sleep phase after every task (default: only for hippocortex)')
+    p.add_argument('--sleep_variants', nargs='+', default=['class_lowrank', 'class_gauss', 'class_cvae'],
+                   help='memory traces, each with its own head copy: class_lowrank (main), class_gauss, class_cvae')
+    p.add_argument('--sleep_rank', type=int, default=16, help='class_lowrank: principal directions kept per class')
+    p.add_argument('--sleep_samples', type=int, default=200, help='generated features per seen class at each sleep')
+    p.add_argument('--sleep_steps', type=int, default=200, help='Adam steps on the head per sleep')
+    p.add_argument('--sleep_lr', type=float, default=1e-3)
+    p.add_argument('--sleep_cvae_epochs', type=int, default=10)
     # optimisation (None = the paper value for this benchmark)
     p.add_argument('--optim', default='inf_ssm', choices=('inf_ssm', 'mamba_cl'),
                    help="inf_ssm = the paper's AdamW/cosine settings; mamba_cl = Mamba-CL's: Adam, lr 2e-4 (--lr overrides), head LR "
@@ -155,6 +170,7 @@ def get_args():
     args.hf_dir = preset.get('hf_dir')
     if args.aa is not None and args.aa.lower() == 'none':
         args.aa = None
+    args.sleep = True if args.cl_method == 'hippocortex' else bool(args.sleep)
     args.nb_classes = NUM_CLASSES[args.dataset]
     args.n_classes_per_task = args.nb_classes // args.num_tasks
     if args.mixup > 0 or args.cutmix > 0:
@@ -163,10 +179,19 @@ def get_args():
 
 
 def run_name(args) -> str:
-    lam = {'reg': f"_lam{args.reg_lambda:g}", 'mamba_cl': f"_eta{args.null_eta:g}"}.get(args.cl_method, "")
+    lam = {'reg': f"_lam{args.reg_lambda:g}", 'mamba_cl': f"_eta{args.null_eta:g}",
+           'hippocortex': f"_eta{args.null_eta:g}"}.get(args.cl_method, "")
     if args.optim == 'mamba_cl':
         lam += f"_mclopt_lr{args.lr:g}_hwd0"  # _hwd0: no head weight decay (the run without it erased old tasks)
+    if getattr(args, 'sleep', False) and args.cl_method != 'hippocortex':
+        lam += "_sleep"
+    if getattr(args, 'sleep', False):
+        lam += f"_k{args.sleep_rank}"
     return f"inf_ssm_{args.cl_method}{lam}_{args.model}_{args.dataset}_t{args.num_tasks}_e{args.epochs}_seed_{args.seed}"
+
+
+def uses_null_space(args) -> bool:
+    return args.cl_method in ('mamba_cl', 'hippocortex')
 
 
 def task_lr(args, t: int) -> float:
@@ -199,7 +224,9 @@ class Run:
     accum: dict  # official accum_result: {'class_i_acc': [...], 'task_i_acc': [...], 'mean_class_acc': [...], ...}
     start_time: float
     resume_epoch: dict | None = None
-    null_space: mamba_cl.NullSpace | None = None  # --cl_method mamba_cl only
+    null_space: mamba_cl.NullSpace | None = None  # --cl_method mamba_cl / hippocortex
+    sleep = None                                   # hippocortex.cl.sleep.SleepPhase with --sleep
+    sleep_accum: dict                              # variant -> accum dict, same layout as accum
 
 
 def rng_state(R: Run) -> dict:
@@ -226,9 +253,18 @@ def push(R: Run, filename: str, message: str) -> None:
         R.hub.push(filename, message)
 
 
-def acc_matrix(R: Run, n_tasks_done: int) -> list[list[float]]:
+def acc_matrix(R: Run, n_tasks_done: int, accum: dict | None = None) -> list[list[float]]:
     """M[t][i] = class-incremental test accuracy on task i after training task t (i <= t)."""
-    return [[R.accum[f'class_{i}_acc'][t - i] for i in range(t + 1)] for t in range(n_tasks_done)]
+    accum = R.accum if accum is None else accum
+    return [[accum[f'class_{i}_acc'][t - i] for i in range(t + 1)] for t in range(n_tasks_done)]
+
+
+def summary(R: Run, t: int, accum: dict) -> dict:
+    """AA / AIA / FM / TIL after task t from one accum dict."""
+    n = t + 1
+    aa = accum['mean_class_acc']
+    return {'AA': aa[t], 'AIA': sum(aa[:n]) / n, 'FM': forgetting(acc_matrix(R, n, accum), t),
+            'TIL': accum['mean_task_acc'][t], 'acc_matrix': acc_matrix(R, n, accum)}
 
 
 def forgetting(M: list[list[float]], t: int) -> float:
@@ -258,17 +294,26 @@ def write_results(R: Run, t: int) -> None:
         'elapsed_hours': (ttime() - R.start_time) / 3600,
         'args': vars(R.args),
     }
+    if R.sleep is not None:
+        results['sleep'] = {v: summary(R, t, acc) for v, acc in R.sleep_accum.items()}
+        results['sleep_memory_bytes'] = R.sleep.memory_bytes()
     if R.run_dir is not None:
         with open(os.path.join(R.run_dir, RESULTS), 'w') as f:
             json.dump(results, f, indent=2, default=str)
     print(f":: ** Results of task [{n}/{R.args.num_tasks}]: [ AA {results['avg_acc']:>6.2%} | AIA {results['avg_inc_acc']:>6.2%} | "
           f"FM {results['forgetting']:>6.2%} | TIL {results['til_avg_acc_per_task'][-1]:>6.2%} ] **", flush=True)
+    for v, sv in results.get('sleep', {}).items():
+        print(f":: ** sleep {v:<14}: [ AA {sv['AA']:>6.2%} | AIA {sv['AIA']:>6.2%} | FM {sv['FM']:>6.2%} | TIL {sv['TIL']:>6.2%} ] **",
+              flush=True)
     print(f":: ** Time so far: {results['elapsed_hours']:.2f} h **", flush=True)
     if R.args.use_wandb:
         import wandb
         wandb.log({'task': t, 'AA': results['avg_acc'], 'AIA': results['avg_inc_acc'], 'FM': results['forgetting'],
                    'TIL_AA': results['til_avg_acc_per_task'][-1],
-                   **{f'test/class_{i}_acc': M[t][i] for i in range(n)}})
+                   **{f'test/class_{i}_acc': M[t][i] for i in range(n)},
+                   **{f'sleep/{v}/{k}': sv[k] for v, sv in results.get('sleep', {}).items() for k in ('AA', 'AIA', 'FM', 'TIL')},
+                   **{f'sleep/{v}/class_{i}_acc': sv['acc_matrix'][t][i] for v, sv in results.get('sleep', {}).items()
+                      for i in range(n)}})
 
 
 def save_task_checkpoint(R: Run, model: nn.Module, t: int) -> None:
@@ -276,7 +321,9 @@ def save_task_checkpoint(R: Run, model: nn.Module, t: int) -> None:
         return
     atomic_save({'tasks_done': t + 1, 'model': model.state_dict(), 'accum': R.accum,
                  'elapsed': ttime() - R.start_time, 'rng': rng_state(R),
-                 'null_space': R.null_space.state_dict() if R.null_space is not None else None}, os.path.join(R.run_dir, CKPT_TASK))
+                 'null_space': R.null_space.state_dict() if R.null_space is not None else None,
+                 'sleep': R.sleep.state_dict() if R.sleep is not None else None,
+                 'sleep_accum': R.sleep_accum if R.sleep is not None else None}, os.path.join(R.run_dir, CKPT_TASK))
     for fn in (CKPT_EPOCH, CKPT_BEST):
         if os.path.exists(_p := os.path.join(R.run_dir, fn)):
             os.remove(_p)
@@ -311,6 +358,10 @@ def setup_checkpointing(R: Run, model: nn.Module) -> int:
         set_rng_state(R, ckpt['rng'])
         if R.null_space is not None:
             R.null_space.load_state_dict(ckpt['null_space'], DEVICE)
+        if R.sleep is not None:
+            assert ckpt.get('sleep') is not None, "checkpoint has no sleep state (was it written without --sleep?)"
+            R.sleep.load_state_dict(ckpt['sleep'])
+            R.sleep_accum = ckpt['sleep_accum']
         print(f":: resumed from {_p}: {tasks_done}/{args.num_tasks} tasks done", flush=True)
 
     if os.path.exists(_p := os.path.join(R.run_dir, CKPT_EPOCH)):
@@ -457,6 +508,87 @@ def build_optimizer(args, model: nn.Module, lr: float):
     return optimizer, scheduler
 
 
+class FeatureNet(nn.Module):
+    """The pre-logits feature of either Vim (mamba_vim's forward_features also returns the SSM states)."""
+
+    def __init__(self, model: nn.Module):
+        super().__init__()
+        self.model = model
+
+    def forward(self, x: Tensor) -> Tensor:
+        out = self.model.forward_features(x)
+        return out[0] if isinstance(out, tuple) else out
+
+
+@torch.no_grad()
+def features(R: Run, model: nn.Module, dataset) -> tuple[Tensor, Tensor]:
+    """Features and labels of a dataset (in its current task / partition), eval mode."""
+    was_training = model.training
+    model.eval()
+    fwd = maybe_parallel(R, FeatureNet(model))
+    loader = DataLoader(dataset, sampler=SequentialSampler(dataset), batch_size=R.args.batch_size * 2,
+                        num_workers=R.args.workers, pin_memory=True)
+    xs, ys = [], []
+    for images, target in loader:
+        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=R.args.use_amp):
+            xs.append(fwd(images.to(DEVICE, non_blocking=True)).float())
+        ys.append(target.to(DEVICE))
+    model.train(was_training)
+    return torch.cat(xs), torch.cat(ys)
+
+
+def build_sleep(args, model: nn.Module):
+    """hippocortex.cl.sleep.SleepPhase sized for this model (the repo root is put on sys.path)."""
+    root = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
+    if root not in sys.path:
+        sys.path.insert(0, root)
+    from hippocortex.cl.sleep import SleepPhase
+    return SleepPhase(feature_dim=model.head.in_features, n_classes=args.nb_classes, variants=tuple(args.sleep_variants),
+                      rank=args.sleep_rank, samples_per_class=args.sleep_samples, steps=args.sleep_steps, lr=args.sleep_lr,
+                      cvae_epochs=args.sleep_cvae_epochs, seed=args.seed, device=DEVICE)
+
+
+def run_sleep(R: Run, t: int, model: nn.Module, train_dataset) -> None:
+    """After task t: the task's train features (eval transform) -> memory traces -> replay into every head copy."""
+    _stimer = ttime()
+    train_dataset.set_task(t)
+    feats, labels = features(R, model, mamba_cl.eval_view(train_dataset, build_transform(False, R.args)))
+    cpt = R.args.n_classes_per_task
+    out = R.sleep.sleep(feats, labels, model.head, t * cpt, (t + 1) * cpt)
+    print(f"Task [{t + 1}/{R.args.num_tasks}]:: sleep on {len(feats)} features took {ttime() - _stimer:.0f}s; final replay CE "
+          + " ".join(f"{k}={v:.3f}" for k, v in out.items()), flush=True)
+    if R.args.use_wandb:
+        import wandb
+        wandb.log({'task': t, **{f'sleep/{k}/loss': v for k, v in out.items()}})
+
+
+@torch.no_grad()
+def sleep_evaluate(R: Run, model: nn.Module, loader: DataLoader, task_id: int) -> dict[str, dict]:
+    """cl_evaluate for every sleep head copy (one feature pass, each head applied to it)."""
+    model.eval()
+    fwd = maybe_parallel(R, FeatureNet(model))
+    cpt = R.args.n_classes_per_task
+    out = {v: {} for v in R.sleep.variants}
+    for task in range(task_id + 1):
+        loader.dataset.set_task(task)
+        cil, til = {v: 0 for v in out}, {v: 0 for v in out}
+        for images, target in loader:
+            images, target = images.to(DEVICE, non_blocking=True), target.to(DEVICE, non_blocking=True)
+            with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=R.args.use_amp):
+                feats = fwd(images).float()
+            for v in out:
+                output = R.sleep.logits(v, feats)[:, :(task_id + 1) * cpt]
+                cil[v] += (output.argmax(dim=1) == target).sum().item()
+                til[v] += (output[:, task * cpt:(task + 1) * cpt].argmax(dim=1) + task * cpt == target).sum().item()
+        for v in out:
+            out[v][f'class_{task}_acc'] = cil[v] / len(loader.dataset)
+            out[v][f'task_{task}_acc'] = til[v] / len(loader.dataset)
+    for v, r in out.items():
+        r['mean_class_acc'] = sum(r[f'class_{i}_acc'] for i in range(task_id + 1)) / (task_id + 1)
+        r['mean_task_acc'] = sum(r[f'task_{i}_acc'] for i in range(task_id + 1)) / (task_id + 1)
+    return out
+
+
 def train_one_task(R: Run, t: int, model: nn.Module, loader_train: DataLoader, loader_val: DataLoader, criterion, mixup_fn) -> None:
     args = R.args
     old_net = None
@@ -530,6 +662,7 @@ def main():
     R = Run()
     R.args = args
     R.accum = {}
+    R.sleep_accum = {}
     R.start_time = ttime()
 
     seed = args.seed
@@ -577,16 +710,21 @@ def main():
                     **({'depth': args.depth} if args.depth else {}))
     ckpt_path = resolve_checkpoint(args)
     assert ckpt_path is not None or args.full_run, "--finetune none starts from random weights, which needs --full_run"
-    if args.cl_method == 'mamba_cl':
+    if uses_null_space(args):
         model = mamba_cl.build_model(args.model, ckpt_path, **model_kw)  # Mamba-CL's Vim: only its parameters + head train
     else:
         model = MODELS[args.model](**model_kw)
         if ckpt_path is not None:
             load_finetune(model, ckpt_path)
     model.to(DEVICE)
-    if args.cl_method == 'mamba_cl':
+    if uses_null_space(args):
         R.null_space = mamba_cl.NullSpace(model, args.null_eta)
-        print(f":: mamba_cl: {len(R.null_space.side)} null-space parameters, eta={args.null_eta:g}")
+        print(f":: {args.cl_method}: {len(R.null_space.side)} null-space parameters, eta={args.null_eta:g}")
+    if args.sleep:
+        R.sleep = build_sleep(args, model)
+        R.sleep_accum = {v: {} for v in R.sleep.variants}
+        print(f":: sleep: variants {list(R.sleep.variants)}, rank {args.sleep_rank}, {args.sleep_samples} samples/class, "
+              f"{args.sleep_steps} head steps at lr {args.sleep_lr:g}")
     print(f":: {args.model}: {sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6:.1f}M trainable params "
           f"of {sum(p.numel() for p in model.parameters()) / 1e6:.1f}M")
 
@@ -599,9 +737,15 @@ def main():
     for t in range(tasks_done, args.num_tasks):
         if t > 0 or args.full_run:
             train_one_task(R, t, model, loader_train, loader_val, criterion, mixup_fn)
+        if R.sleep is not None:
+            run_sleep(R, t, model, loader_train.dataset)
         result = cl_evaluate(R, model, loader_test, t)
         for k, v in result.items():
             R.accum.setdefault(k, []).append(v)
+        if R.sleep is not None:
+            for variant, res in sleep_evaluate(R, model, loader_test, t).items():
+                for k, v in res.items():
+                    R.sleep_accum[variant].setdefault(k, []).append(v)
         print(f"Task [{t + 1}/{args.num_tasks}]:: test " + " ".join(f"T{i + 1}={result[f'class_{i}_acc']:.2%}" for i in range(t + 1)), flush=True)
         write_results(R, t)
         if R.null_space is not None and t + 1 < args.num_tasks:

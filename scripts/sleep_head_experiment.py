@@ -55,6 +55,7 @@ import torch.nn.functional as F
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
+from hippocortex.cl.sleep import LowRankStats  # noqa: E402
 from hippocortex.cl.stats_buffer import StatsBuffer  # noqa: E402
 from hippocortex.models.swr_generator import SWRGenerator  # noqa: E402
 
@@ -136,32 +137,6 @@ def sample_prior(gen_model: SWRGenerator, keys: list[int], n: int, g: torch.Gene
 @torch.no_grad()
 def sample_cvae(gen_model: SWRGenerator, buf: StatsBuffer, keys: list[int], n: int) -> dict[int, torch.Tensor]:
     return {k: gen_model.sample(k, n, buf.get_stats(k), torch.device("cpu")) for k in keys}
-
-
-class LowRankStats:
-    """Per-class mean, top-k eigenvectors / eigenvalues of the covariance, and the residual diagonal."""
-
-    def __init__(self, rank: int):
-        self.rank = rank
-        self.store: dict[int, tuple] = {}
-
-    def update(self, c: int, x: torch.Tensor) -> None:
-        mu = x.mean(0)
-        xc = x - mu
-        cov = xc.T @ xc / len(x)
-        evals, evecs = torch.linalg.eigh(cov)
-        evals, evecs = evals.flip(0)[: self.rank].clamp_min(0), evecs.flip(1)[:, : self.rank]
-        resid = (cov.diagonal() - (evecs ** 2 * evals).sum(1)).clamp_min(0)
-        self.store[c] = (mu, evecs, evals, resid)
-
-    def sample(self, c: int, n: int, g: torch.Generator) -> torch.Tensor:
-        mu, u, lam, resid = self.store[c]
-        z1 = torch.randn(n, len(lam), generator=g)
-        z2 = torch.randn(n, len(mu), generator=g)
-        return mu + (z1 * lam.sqrt()) @ u.T + z2 * resid.sqrt()
-
-    def memory_bytes(self) -> int:
-        return sum(sum(t.numel() for t in v) * 4 for v in self.store.values())
 
 
 def run(args) -> dict:
