@@ -11,6 +11,7 @@ Every component is imported from the repository and used read-only, on synthetic
                       covariance + projector memory, update norm kept per eta
   lowrank stats       LowRankStats (the PPCA trace) per rank: bytes, covariance error, sampling
   drift map           fit_drift_map per ridge: solve time, conditioning, recovery, trace shrinkage
+  sleep scaling       SleepPhase head copy + retraining time per number of seen classes
 
 --quick needs no dataset, checkpoint or GPU. Its backbone is TinyDefocus, which has no
 IntermReaders, so ParamNullSpace runs on a two-block, 32-d Vim-small instead. Without --quick
@@ -37,7 +38,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from hippocortex.cl.null_space_projector import NullSpaceProjector
 from hippocortex.cl.param_null_space import ParamNullSpace, adaptive_threshold, batch_cov
-from hippocortex.cl.sleep import LowRankStats, fit_drift_map
+from hippocortex.cl.sleep import LowRankStats, SleepPhase, fit_drift_map
 from hippocortex.models.backbone import MambaBackbone, _build_vim_small
 from hippocortex.models.fake_defocus import TinyDefocus
 
@@ -51,6 +52,7 @@ LOWRANK_RANKS = (4, 8, 16, 32, 64)
 CLASS_IMAGES = 500  # training images per Split-CIFAR100 class
 TASK_CLASSES = 10  # classes per task
 N_TASKS = 10  # a task-0 trace goes through the drift maps of the N_TASKS - 1 later tasks
+SLEEP_FEATURES_PER_CLASS = 64
 
 
 # ── arguments ──────────────────────────────────────────────────────────────────
@@ -332,7 +334,7 @@ def profile_param_null_space(backbone: MambaBackbone, name: str, config: dict, e
             "memory": memory, "projection_strength": strength}
 
 
-# ── sleep: PPCA traces, drift map ──────────────────────────────────────────────
+# ── sleep: PPCA traces, drift map, head retraining ─────────────────────────────
 
 
 def profile_lowrank_stats(seed: int, device: torch.device, warmup: int, repeats: int) -> dict:
@@ -400,6 +402,33 @@ def profile_drift_map(ridges: list[float], seed: int, device: torch.device, warm
             "true_map": {"trace_ratio_1_step": true_one, "trace_ratio_final": true_final}, "ridges": rows}
 
 
+def profile_sleep_scaling(class_counts: list[int], quick: bool, seed: int, device: torch.device, warmup: int,
+                          repeats: int) -> dict:
+    """
+    One SleepPhase.sleep() for the last task of `total` classes: copy its head rows, fit the new
+    classes' traces, replay every seen class and retrain the head copy. Earlier tasks run untimed.
+    """
+    gen = torch.Generator().manual_seed(seed)
+    samples, steps = (50, 50) if quick else (200, 200)  # SleepPhase's defaults: 200 and 200
+    rows = []
+    for total in class_counts:
+        lo = total - min(TASK_CLASSES, total)
+        labels = torch.arange(total).repeat_interleave(SLEEP_FEATURES_PER_CLASS)
+        feats = 2 * torch.randn(total, FEATURE_DIM, generator=gen)[labels]
+        feats = feats + torch.randn(len(labels), FEATURE_DIM, generator=gen)
+        head = nn.Linear(FEATURE_DIM, total).to(device)
+        sleep = SleepPhase(FEATURE_DIM, total, variants=("class_lowrank",), samples_per_class=samples,
+                           steps=steps, seed=seed, device=device)
+        if lo:
+            sleep.sleep(feats[labels < lo], labels[labels < lo], head, 0, lo)
+        last = labels >= lo
+        timing = _latency(lambda: sleep.sleep(feats[last], labels[last], head, lo, total), warmup, repeats, device)
+        rows.append({"class_count": total, "new_classes": total - lo, "replay_samples": total * samples,
+                     "sleep": timing})
+    return {"feature_dim": FEATURE_DIM, "variant": "class_lowrank", "samples_per_class": samples, "steps": steps,
+            "class_counts": rows}
+
+
 # ── report ─────────────────────────────────────────────────────────────────────
 
 
@@ -460,7 +489,7 @@ def _markdown(report: dict) -> str:
                   [[f"{r['eta']:.2f}", f"{r['retained_update_norm']:.4f}", f"{r['predicted_retained_update_norm']:.4f}",
                     f"{r['null_space_share']:.4f}"] for r in pns["projection_strength"]])
 
-    ls, dm = report["lowrank_stats"], report["drift_map"]
+    ls, dm, sl = report["lowrank_stats"], report["drift_map"], report["sleep_scaling"]
     out += ["## PPCA traces (LowRankStats)", "",
             f"{ls['class_images']} features of one {ls['feature_dim']}-d class, {ls['samples']} samples drawn; "
             f"a full covariance (class_full) is {ls['full_covariance_bytes_per_class']:,} bytes per class.", ""]
@@ -477,12 +506,20 @@ def _markdown(report: dict) -> str:
                     f"{r['trace_ratio_final']:.4f}"] for r in dm["ridges"]]
                   + [["true map", "", "", "", "", "", f"{dm['true_map']['trace_ratio_1_step']:.4f}",
                       f"{dm['true_map']['trace_ratio_final']:.4f}"]])
+    out += ["## Sleep head retraining (SleepPhase)", "",
+            f"`{sl['variant']}` on {sl['feature_dim']}-d features: one sleep() for the last task "
+            f"({TASK_CLASSES} new classes), {sl['samples_per_class']} replayed samples per seen class, "
+            f"{sl['steps']} Adam steps.", ""]
+    out += _table(["Seen classes", "Replay samples", "sleep p50", "sleep p95", "sleep p99"],
+                  [[r["class_count"], f"{r['replay_samples']:,}", _ms(r["sleep"]), _ms(r["sleep"], "p95_ms"),
+                    _ms(r["sleep"], "p99_ms")] for r in sl["class_counts"]])
     return "\n".join(out)
 
 
 def profile(args: argparse.Namespace) -> dict:
     device = args.device
     warmup, repeats = (2, 10) if args.quick else (5, 30)
+    sleep_warmup, sleep_repeats = (1, 3) if args.quick else (1, 5)
     backbones, latency_name, reader_name = build_backbones(args)
     reader_config = (dict(depth=TINY_VIM["depth"], d_inner=2 * TINY_VIM["embed_dim"], directions=2)
                      if args.quick else VIM_SMALL)
@@ -501,6 +538,8 @@ def profile(args: argparse.Namespace) -> dict:
                                                      args.seed, device, warmup, repeats),
         "lowrank_stats": profile_lowrank_stats(args.seed, device, warmup, repeats),
         "drift_map": profile_drift_map(args.ridges, args.seed, device, warmup, repeats),
+        "sleep_scaling": profile_sleep_scaling(args.class_counts, args.quick, args.seed, device, sleep_warmup,
+                                               sleep_repeats),
     }
 
 
