@@ -14,6 +14,9 @@ here; it was protected during Phase 2 by the null-space projector. Sleep does th
   3. Bookkeeping with the current task's real hidden states:
        StatsBuffer.update(task_id, H)   -> (µ, σ²) used by sample() from now on
        NullSpaceProjector.update(H)     -> extends the protected basis U for later tasks
+                                           (used with training.null_space: feature)
+  With training.null_space: param, Trainer.consolidate() then also adds the task to the
+  per-parameter null space (hippocortex/cl/param_null_space.py).
 
 Implementation notes:
 - The generator's gradients are not projected: U lives in the backbone's feature space, and

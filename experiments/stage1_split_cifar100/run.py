@@ -116,7 +116,15 @@ def main(argv: list[str] | None = None) -> None:
             task_id, "train", cfg.dataset.root, cfg.training.batch_size,
             **data_kw,
         )
-        metrics = trainer.train_task(task_id, train_loader)
+        # The per-parameter null space reads the task's train images without augmentation,
+        # as Mamba-CL (eval transform; batch 256 as the Inf-SSM harness, 2 x 128).
+        collect_loader = None
+        if trainer.param_null_space is not None:
+            collect_loader = get_task_loaders(
+                task_id, "train", cfg.dataset.root, int(cfg.eval.get("eval_batch_size", 256)),
+                eval_transform=True, **data_kw,
+            )
+        metrics = trainer.train_task(task_id, train_loader, collect_loader=collect_loader)
         tracker.task_end(task_id)
 
         mem_snap = tracker.task_records[task_id].end_snapshot

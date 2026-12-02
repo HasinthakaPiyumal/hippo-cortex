@@ -66,7 +66,7 @@ Task N ──▶ Mamba backbone ──▶ loss & update ◀── null-space pro
 
 **Training loop per new task:**
 1. **Warmup** — supervised CE on the current task only; no replay, no projection.
-2. **Joint** — CE on current task mixed with synthetic `ĥ_past` from the SWR generator; backbone gradients projected through `P` before touching any weight (task heads are not projected; see [docs/architecture.md](docs/architecture.md), decision 8).
+2. **Joint** — CE on current task mixed with synthetic `ĥ_past` from the SWR generator; every backbone update is projected into the null space of the earlier tasks, per parameter as in Mamba-CL (task heads are not projected; see [docs/architecture.md](docs/architecture.md), decision 8).
 3. **Consolidation** — update the stats buffer with the new task's `(µ, σ²)` and extend `U` with new important feature directions.
 
 **Benchmarks:** Split-CIFAR100 (20 tasks × 5 classes), ImageNet-R  

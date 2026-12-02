@@ -74,7 +74,7 @@ model:
   cvae_hidden_dim: 512         # MLP hidden size in encoder and decoder
   cvae_n_layers: 2             # MLP depth in encoder / decoder
 
-  # Null-space projector
+  # Feature null-space projector (training.null_space: feature only)
   nsp_rank_budget: 200         # max number of singular vectors kept per task;
                                # total basis U has shape (d_model, rank_budget)
                                # Mamba-CL uses 200 for CIFAR-100
@@ -98,13 +98,23 @@ training:
 
   # Phase 2 — Joint
   # CE on current task + ELBO on SWR-generated past hidden states.
-  # All backbone gradients projected through P = I − UUᵀ.
+  # Backbone updates projected into the null space of the earlier tasks (null_space below).
   epochs_joint: 10
 
   # Phase 3 — Consolidation (sleep)
-  # Update StatsBuffer (µ, σ²) and extend null-space basis U.
+  # Update StatsBuffer (µ, σ²) and extend the null space(s).
   # No weight updates to backbone — pure bookkeeping + VAE fine-tune.
   epochs_consolidation: 3
+
+  # Null-space protection of the backbone (Phase 2 only; warmup is not projected)
+  null_space: param            # param:   Mamba-CL. Every x_proj_*, A_log, A_b_log and
+                               #          out_proj.weight gets its own null space from its own
+                               #          inputs; the optimizer update is projected.
+                               # feature: one basis of the pre-logits features
+                               #          (model.nsp_rank_budget); only out_proj.weight is
+                               #          projected, on the gradient.
+  null_eta: 0.95               # param: P = eta·N/‖N‖ + (1 − eta)·I (Mamba-CL --null_eta;
+                               #        0 = no projection)
 
   # Optimiser (backbone — Phase 1 and 2)
   optimizer: adamw

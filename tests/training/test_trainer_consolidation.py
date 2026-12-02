@@ -26,6 +26,7 @@ def make_trainer(**training) -> Trainer:
         lr=1e-2, head_lr_scale=10.0, weight_decay=0.0, betas=[0.9, 0.999],
         epochs_warmup=1, epochs_joint=1, epochs_consolidation=2, grad_clip=1.0, kl_weight=1e-3,
         use_amp=False, cvae_lr=1e-3, cvae_batch_size=8, replay_samples=16,
+        null_space="feature",  # TinyDefocus has no IntermReaders
     )
     t.update(training)
     cfg = OmegaConf.create({"dataset": {"n_classes_per_task": N_CLS}, "training": t})

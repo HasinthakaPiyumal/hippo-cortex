@@ -164,3 +164,22 @@ def test_inf_ssm_test_set_uses_the_eval_transform(fake_cifar):
     assert names == ["Resize", "CenterCrop", "ToTensor", "Normalize"]
     # Without inf_ssm the test set is the plain one, whatever the train augment is.
     assert loader(fake_cifar, "test", "cifar").dataset.base is loader(fake_cifar, "test", "none").dataset.base
+
+
+@pytest.mark.parametrize("augment, eval_steps", [
+    ("cifar", ["ToTensor", "Normalize"]),
+    ("inf_ssm", ["Resize", "CenterCrop", "ToTensor", "Normalize"]),
+])
+def test_eval_transform_gives_the_train_images_without_augmentation(fake_cifar, augment, eval_steps):
+    """What Mamba-CL's null space reads: the task's train images, eval transform, in order."""
+    collect = sc.get_task_loaders(0, "train", fake_cifar, batch_size=4, num_workers=0, seed=0,
+                                  augment=augment, n_tasks=10, class_order="natural",
+                                  normalize="imagenet", eval_transform=True)
+    assert collect.dataset.base.train                       # the train split
+    assert [type(t).__name__ for t in collect.dataset.base.transform.transforms] == eval_steps
+    assert isinstance(collect.sampler, torch.utils.data.SequentialSampler)
+
+    usual = loader(fake_cifar, "train", augment)            # unchanged: augmented and shuffled
+    assert [type(t).__name__ for t in usual.dataset.base.transform.transforms] != eval_steps
+    assert isinstance(usual.sampler, torch.utils.data.RandomSampler)
+    assert collect.dataset.indices == usual.dataset.indices  # the same images

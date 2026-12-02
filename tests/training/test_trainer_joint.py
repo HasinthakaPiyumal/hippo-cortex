@@ -38,6 +38,7 @@ def make_cfg(**training) -> "OmegaConf":
         lr=1e-2, head_lr_scale=10.0, weight_decay=0.0, betas=[0.9, 0.999],
         epochs_warmup=1, epochs_joint=1, grad_clip=1.0, kl_weight=1e-3, use_amp=False,
         consolidate=False,
+        null_space="feature",  # TinyDefocus has no IntermReaders; these tests cover the feature projector
     )
     t.update(training)
     return OmegaConf.create({"dataset": {"n_classes_per_task": N_CLS}, "training": t})

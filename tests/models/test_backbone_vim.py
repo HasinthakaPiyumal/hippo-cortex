@@ -174,7 +174,8 @@ def shared_trainer(**training) -> Trainer:
                        head_mode="shared", n_classes_total=N_TOTAL)
     t = dict(lr=1e-2, head_lr_scale=10.0, weight_decay=0.1, head_weight_decay=0.0,
              betas=[0.9, 0.999], epochs_warmup=1, epochs_joint=1, grad_clip=1.0,
-             kl_weight=1e-3, use_amp=False, consolidate=False)
+             kl_weight=1e-3, use_amp=False, consolidate=False,
+             null_space="feature")  # TinyDefocus has no IntermReaders
     t.update(training)
     cfg = OmegaConf.create({"dataset": {"n_classes_per_task": PER_TASK}, "training": t})
     swr = SWRGenerator(hidden_dim=32, latent_dim=8, n_tasks=2)
