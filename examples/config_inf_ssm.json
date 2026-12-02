@@ -1,0 +1,25 @@
+{
+  "method": "inf-SSM",
+  "description": "inf-SSM baseline with per-task heads, 10 tasks x 10 classes",
+  "dataset": "split_cifar100",
+  "num_tasks": 10,
+  "classes_per_task": 10,
+  "evaluation_protocol": "task_il",
+  "num_seeds": 3,
+  "seeds": [0, 10, 100],
+  "metrics": ["AA", "AIA", "FM", "BWT", "TIL"],
+  "result_format": "lower_triangular_fraction",
+  "memory_tracking": {
+    "peak_gpu_mb": true,
+    "peak_cpu_rss_mb": true,
+    "swr_buffer_mb": true
+  },
+  "statistical_testing": {
+    "test_type": "paired_t_test",
+    "alpha": 0.05,
+    "correction_method": "benjamini_hochberg",
+    "effect_size": "cohens_d_z"
+  },
+  "export_formats": ["md", "csv", "json", "latex"],
+  "notes": "Per-task head evaluation, task-IL protocol with oracle task identity"
+}
