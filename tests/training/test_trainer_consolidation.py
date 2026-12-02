@@ -73,7 +73,7 @@ def test_the_next_task_replays_and_projects_after_consolidation():
 
     metrics = tr.train_task(1, make_loader(seed=1))
 
-    assert metrics["replay_loss"] > 0             # Phase 2 sees task 0 in the buffer
+    assert metrics["replay_elbo"] > 0             # Phase 2 sees task 0 in the buffer
     assert metrics["proj_params_projected"] > 0   # and has a basis to project with
     assert tr.buffer.task_ids() == [0, 1]
 

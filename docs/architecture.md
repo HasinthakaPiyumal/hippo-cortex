@@ -46,7 +46,8 @@ Living design doc. Update this when the architecture changes — the proposal is
 ### Training loop
 
 1. **Awake phase** — supervised update on the current task's data (Phase 1 warmup, then Phase 2 joint,
-   where backbone gradients are projected through `P = I − UUᵀ`).
+   where backbone gradients are projected through `P = I − UUᵀ` and, with the shared head, the head is
+   also trained on SWR-generated hidden states of earlier tasks: replay through the head, decision 8).
 2. **Sleep phase (consolidation, Phase 3)** — `hippocortex.cl.consolidation.consolidate`. The backbone is not updated.
    a. Collect the real hidden states `H_N` of task `N` (eval mode, no gradients).
    b. Sample `Ĥ_past` for each prior task id from the SWR generator *as it is before this sleep*.
@@ -132,10 +133,22 @@ Still different from the baselines by default: CIFAR images are upsampled from 3
 
 **Known limitations of the Phase 2 loop** (open design questions — see the `trainer.py` module docstring):
 - `NullSpaceProjector` holds a single basis of the feature width (384), so only `out_proj.weight` (first axis) can be projected. `x_proj_*`, `A_log` and `A_b_log` have no such axis; they are skipped (logged once, counted in the metrics) and train **unprotected**. Mamba-CL builds a separate basis per parameter from that layer's input activations.
-- The head is **not** projected. With per-task heads that protects nothing; with the shared head the old classes' columns are trained by the current task's CE, which is where replay of old hidden states through the head is meant to help.
+- The head is **not** projected. With per-task heads that protects nothing; with the shared head the old classes' columns are trained by the current task's CE, and replay through the head protects them instead (below).
 - The head learning rate is `lr × head_lr_scale` = 2e-4 × 50 = 1e-2, as Mamba-CL. The backbone lr is 2e-4.
 - Gradients are projected *before* AdamW, which rescales elements and can leave the null space; Mamba-CL projects the *update*.
-- Replay samples are generated in the backbone's output space, so a loss on them cannot change the backbone. The default replay term is a no-grad ELBO value kept for monitoring; `Trainer._replay_loss` is the one place to change it.
+- Replay samples are generated in the backbone's output space, so a loss on them cannot change the backbone, but it can train the head.
+
+**Replay through the shared head (Phase 2).** With one shared head, the current task's CE lowers the old classes' logits: Mamba-CL in this setting keeps TIL 94.94 but AA only 51.52 (table below). At the start of each task `t > 0` the trainer keeps a frozen copy of the shared head (`Trainer.old_head`). In every Phase-2 batch it samples, without gradient, `batch_size` hidden states per earlier task from the SWR generator, and adds
+
+`replay_weight · T² · KL( softmax(old_head(h)[:, :K] / T) ‖ softmax(head(h)[:, :K] / T) )`
+
+to the CE (`training.replay_weight` 1.0, `T = training.replay_temperature` 2.0). The gradient reaches the head only. `K` is set by `training.replay_kd_classes`:
+- `old` (default): the classes seen before task `t`. A softmax over the old classes does not change when all old logits move together, and the current task's CE lowers them mostly together. So this keeps the old classes' order among themselves but not their level against the new classes.
+- `seen`: also task `t`'s classes. The teacher then also keeps the new classes as unlikely on old states as they were when the task started, which keeps the old logits' level too.
+
+`tests/training/test_trainer_replay.py` shows both effects on the CPU stand-in.
+
+The generator's ELBO on the same states is logged as `replay_elbo` and is not trained. With `head_mode: per_task` the replay term is 0: old per-task heads are frozen once their task ends. Phase 1 (warmup) has no replay, so the head drifts unprotected for `epochs_warmup` epochs before Phase 2 pulls it back towards the teacher (taken before warmup); `training.epochs_warmup=0` runs every epoch with replay.
 
 ---
 

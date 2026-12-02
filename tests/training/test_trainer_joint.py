@@ -93,10 +93,11 @@ def test_task0_skips_replay_and_projection():
     metrics = tr.train_task(0, make_loader())
 
     tr.swr_gen.sample.assert_not_called()
-    assert metrics["replay_loss"] == 0.0
+    assert metrics["replay_loss"] == 0.0 and metrics["replay_elbo"] == 0.0
     assert metrics["proj_params_projected"] == 0 and metrics["proj_params_skipped"] == 0
     assert metrics["loss_joint"] > 0
-    assert set(metrics) >= {"task_id", "loss_warmup", "loss_joint", "loss_consolidation", "replay_loss"}
+    assert set(metrics) >= {"task_id", "loss_warmup", "loss_joint", "loss_consolidation",
+                            "replay_loss", "replay_elbo"}
 
 
 # ── replay plumbing ──────────────────────────────────────────────────────────
@@ -126,23 +127,28 @@ def test_replay_only_uses_tasks_before_the_current_one():
     assert {c.args[0] for c in tr.swr_gen.sample.call_args_list} == {0}
 
 
-def test_replay_term_is_reported_and_carries_no_gradient():
+def test_per_task_heads_get_no_replay_term_but_the_elbo_is_reported():
+    """Per-task heads are frozen once their task ends: nothing for replay to protect."""
     tr = make_trainer()
     run_tasks_until(tr, 1)
     gen_before = {k: v.clone() for k, v in tr.swr_gen.state_dict().items()}
 
     metrics = tr.train_task(1, make_loader())
 
-    assert metrics["replay_loss"] > 0
+    assert metrics["replay_loss"] == 0.0
+    assert metrics["replay_elbo"] > 0
+    assert tr.old_head is None
     assert all(p.grad is None for p in tr.swr_gen.parameters()), "generator collected stray grads"
     for k, v in tr.swr_gen.state_dict().items():
         assert torch.equal(v, gen_before[k]), f"generator weight {k} changed in Phase 2"
-    assert not tr._replay_loss(1, BATCH).requires_grad
+    loss, elbo = tr._replay_loss(1, BATCH)
+    assert loss.item() == 0.0 and not loss.requires_grad and elbo > 0
 
 
 def test_replay_loss_is_zero_without_past_tasks():
     tr = make_trainer()
-    assert tr._replay_loss(0, BATCH).item() == 0.0
+    loss, elbo = tr._replay_loss(0, BATCH)
+    assert loss.item() == 0.0 and elbo == 0.0
 
 
 # ── projection ───────────────────────────────────────────────────────────────
@@ -272,7 +278,7 @@ def test_clipping_can_be_disabled():
     tr = make_trainer(grad_clip=None)
     tr._start_task(0)
     images, labels = next(iter(make_loader()))
-    total, replay, _, _ = tr._joint_step(0, images, labels)
+    total, replay, _, _, _ = tr._joint_step(0, images, labels)
     assert total > 0 and replay == 0.0
 
 

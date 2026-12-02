@@ -176,7 +176,7 @@ class TestLogAndFinish:
 
     def test_log_includes_expected_trainer_keys(self):
         """Verify the keys run.py would log after train_task() match the spec."""
-        expected = {"task", "loss_warmup", "loss_joint", "replay_loss",
+        expected = {"task", "loss_warmup", "loss_joint", "replay_loss", "replay_elbo",
                     "proj_params_projected", "proj_params_skipped", "loss_consolidation"}
         mock_wandb = MagicMock()
         metrics = {
@@ -185,6 +185,7 @@ class TestLogAndFinish:
             "loss_joint": 0.0,
             "loss_consolidation": 0.0,
             "replay_loss": 0.0,
+            "replay_elbo": 0.0,
             "proj_params_projected": 0,
             "proj_params_skipped": 0,
         }
