@@ -150,6 +150,16 @@ training:
   kl_weight: 1.0e-3            # β in β-VAE loss: L = CE + β × KL
                                # start small — ramp up once CVAE is stable
 
+  # Replay through the shared head (Phase 2). On SWR-generated hidden states of earlier
+  # tasks the head is distilled from its frozen copy taken at the start of the task:
+  #   L = CE + replay_weight · T² · KL(softmax(old_head(h)/T) ‖ softmax(head(h)/T))
+  # Gradient reaches the head only. Zero with head_mode: per_task.
+  replay_weight: 1.0           # 0 disables it
+  replay_temperature: 2.0      # T
+  replay_kd_classes: old       # old:  the classes seen before this task
+                               # seen: also this task's classes (a KL over the old classes
+                               #       alone ignores all old logits dropping together)
+
 # -----------------------------------------------------------------------------
 # Evaluation
 # -----------------------------------------------------------------------------

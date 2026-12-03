@@ -164,7 +164,8 @@ def main() -> int:
     m1 = trainer.train_task(1, make_loader(n, bs, seed=1))
     dt1 = time.time() - t0
     check("task 1: losses finite", all(map(lambda v: v == v and abs(v) != float("inf"), m1.values())), str({k: round(v, 3) for k, v in m1.items()}))
-    check("task 1: replay ran (past task sampled)", m1["replay_loss"] > 0.0, f"replay={m1['replay_loss']:.4f}")
+    # Per-task heads: no replay term (replay_loss 0); replay_elbo shows the past task was sampled.
+    check("task 1: replay ran (past task sampled)", m1["replay_elbo"] > 0.0, f"replay_elbo={m1['replay_elbo']:.4f}")
     n_blocks = len(backbone.model.blocks)
     expected_projected = n_blocks      # one out_proj.weight per block; heads are not projected
     expected_skipped = 4 * n_blocks    # x_proj_step / x_proj_B / x_proj_C + A_log per block

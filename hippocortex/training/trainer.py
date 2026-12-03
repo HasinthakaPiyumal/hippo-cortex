@@ -6,9 +6,10 @@ OWNER: Hasinthaka Piyumal
 Three phases per task:
   1. Warmup:        Supervised CE on current task only.
                     No replay, no projection. ← IMPLEMENTED
-  2. Joint:         CE on current task + replay term on SWR-generated past.
-                    The backbone is protected by null-space projection
-                    (training.null_space, see below). ← IMPLEMENTED
+  2. Joint:         CE on current task + replay through the shared head: on SWR-generated
+                    hidden states of earlier tasks, the head is distilled from its frozen
+                    copy taken at the start of the task. The backbone is protected by
+                    null-space projection (training.null_space, see below). ← IMPLEMENTED
   3. Consolidation: Collect the task's hidden states, fine-tune the SWR generator on them
                     plus replay of earlier tasks, then update StatsBuffer and
                     NullSpaceProjector (consolidate()); with null_space: param, also add the
@@ -42,17 +43,24 @@ Phase 2 notes
     returned in the metrics). The gradient is projected, before AdamW.
   With null_space: param, Phase 1 (warmup) updates are projected as well, as Mamba-CL
   projects every epoch of a task (feature mode leaves Phase 1 unprojected). Heads are never projected: per-task heads only
-  produce their own task's logits, and a shared head's old columns are what replay through
-  the head (not yet implemented) is meant to protect.
-* Replay term. Past hidden states come from the SWR generator, i.e. they live in the
-  output space of the backbone, so no replay loss on them can send gradient into the
-  backbone. _replay_loss() is the single place to change that; the default is the
-  ELBO of the TODO, computed without gradients (a monitored value, not a training signal).
+  produce their own task's logits, and a shared head's old columns are protected by the
+  replay term below instead.
+* Replay term (_replay_loss). With a shared head the current task's CE lowers the old
+  classes' logits. Past hidden states come from the SWR generator, i.e. they live in the
+  output space of the backbone: they cannot train the backbone, but they can train the
+  head. On them the shared head is distilled from old_head, its frozen copy from the start
+  of the task: replay_weight * T² * KL(softmax(old_head(h)/T) ‖ softmax(head(h)/T)) over
+  the old classes (training.replay_kd_classes: old) or also the current task's classes
+  (seen). Per-task heads are frozen once their task ends, so they get no replay term. The
+  generator's ELBO on the same states is logged (replay_elbo), not trained.
 """
 from __future__ import annotations
 
+import copy
+
 import torch
 import torch.nn as nn
+import torch.nn.functional as F
 from omegaconf import DictConfig
 from torch import Tensor
 from torch.utils.data import DataLoader
@@ -68,6 +76,7 @@ from hippocortex.utils.logging import get_logger
 _log = get_logger(__name__)
 
 EVAL_MODES = ("class_il", "task_il")
+REPLAY_KD_CLASSES = ("old", "seen")
 NULL_SPACE_MODES = ("param", "feature")
 
 
@@ -132,6 +141,25 @@ class Trainer:
             eta = float(cfg.training.get("null_eta", 0.95))
             self.param_null_space = ParamNullSpace(self.backbone.model, eta=eta)
 
+        # Phase 2 replay through the shared head (see _replay_loss).
+        t = cfg.training
+        self.replay_weight = float(t.get("replay_weight", 1.0))
+        self.replay_temperature = float(t.get("replay_temperature", 2.0))
+        self.replay_kd_classes = str(t.get("replay_kd_classes", "old"))
+        if self.replay_kd_classes not in REPLAY_KD_CLASSES:
+            raise ValueError(
+                f"training.replay_kd_classes must be one of {REPLAY_KD_CLASSES}, "
+                f"got {self.replay_kd_classes!r}"
+            )
+        if self.replay_weight < 0 or self.replay_temperature <= 0:
+            raise ValueError(
+                "training.replay_weight must be >= 0 and training.replay_temperature > 0, "
+                f"got {self.replay_weight} and {self.replay_temperature}"
+            )
+        # Teacher for replay: frozen copy of the shared head from the start of the current
+        # task (set in _start_task; None for task 0 and for per-task heads).
+        self.old_head: nn.Linear | None = None
+
         # Rebuilt for every task (see _build_optimizer). swr_gen is trained inside
         # consolidate() during the sleep phase, with swr_optimizer below.
         self.optimizer: torch.optim.Optimizer | None = None
@@ -176,8 +204,10 @@ class Trainer:
 
         Returns:
             Dict with keys: "task_id", "loss_warmup", "loss_joint",
-            "loss_consolidation", "replay_loss", plus "proj_params_projected" and
-            "proj_params_skipped" (parameters whose update / gradient was or was not projected).
+            "loss_consolidation", "replay_loss" (the weighted replay term added to the
+            Phase-2 loss), "replay_elbo" (the generator's ELBO on the replayed states,
+            logged only), plus "proj_params_projected" and "proj_params_skipped"
+            (parameters whose update / gradient was or was not projected).
         """
         self._start_task(task_id)
 
@@ -189,6 +219,7 @@ class Trainer:
             joint = {
                 "loss_joint": 0.0,
                 "replay_loss": 0.0,
+                "replay_elbo": 0.0,
                 "proj_params_projected": 0,
                 "proj_params_skipped": 0,
             }
@@ -204,10 +235,12 @@ class Trainer:
             # consolidation, no projection basis either.
             joint = self._run_joint(task_id, loader)
             _log.info(
-                "Task %d | joint done | avg_loss=%.4f | replay=%.4f | projected=%d skipped=%d",
+                "Task %d | joint done | avg_loss=%.4f | replay=%.4f | replay_elbo=%.4f | "
+                "projected=%d skipped=%d",
                 task_id,
                 joint["loss_joint"],
                 joint["replay_loss"],
+                joint["replay_elbo"],
                 joint["proj_params_projected"],
                 joint["proj_params_skipped"],
             )
@@ -231,6 +264,7 @@ class Trainer:
             "loss_joint": joint["loss_joint"],
             "loss_consolidation": consolidation_loss,
             "replay_loss": joint["replay_loss"],
+            "replay_elbo": joint["replay_elbo"],
             "proj_params_projected": joint["proj_params_projected"],
             "proj_params_skipped": joint["proj_params_skipped"],
         }
@@ -332,11 +366,24 @@ class Trainer:
         return torch.autocast(device_type=self.device.type, dtype=torch.float16, enabled=self.use_amp)
 
     def _start_task(self, task_id: int) -> None:
-        """Add the task's head, then build an optimizer that contains it."""
+        """Add the task's head, keep the replay teacher, then build an optimizer with the head."""
         self.backbone.set_task_head(self.cfg.dataset.n_classes_per_task, task_id=task_id)
         self.backbone.to(self.device)
+        self.old_head = self._snapshot_head(task_id)
         self.optimizer = self._build_optimizer(task_id)
         self.backbone.train()
+
+    def _snapshot_head(self, task_id: int) -> nn.Linear | None:
+        """
+        Teacher for replay: a frozen copy of the shared head as it is when task ``task_id``
+        starts, i.e. after task_id - 1 (with train_first_task=false, task 1 gets the task-0
+        checkpoint's head). None for task 0 and for per-task heads, which need no replay.
+        """
+        if task_id == 0 or self.backbone.head_mode != "shared":
+            return None
+        head = copy.deepcopy(self.backbone.shared_head)
+        head.requires_grad_(False)
+        return head.eval()
 
     def _build_optimizer(self, task_id: int) -> torch.optim.Optimizer:
         """
@@ -415,49 +462,55 @@ class Trainer:
         epochs = int(self.cfg.training.epochs_joint)
         loss_sum = 0.0
         replay_sum = 0.0
+        elbo_sum = 0.0
         projected = 0
         skipped = 0
 
         for epoch in range(epochs):
             epoch_loss = 0.0
             epoch_replay = 0.0
+            epoch_elbo = 0.0
             epoch_steps = 0
 
             for images, labels in loader:
                 images = images.to(self.device)
                 labels = labels.to(self.device)
 
-                total, replay, projected, skipped = self._joint_step(task_id, images, labels)
+                total, replay, elbo, projected, skipped = self._joint_step(task_id, images, labels)
                 epoch_loss += total
                 epoch_replay += replay
+                epoch_elbo += elbo
                 epoch_steps += 1
 
             loss_sum += epoch_loss / max(epoch_steps, 1)
             replay_sum += epoch_replay / max(epoch_steps, 1)
+            elbo_sum += epoch_elbo / max(epoch_steps, 1)
             _log.debug(
-                "Task %d | joint epoch %d/%d | loss=%.4f | replay=%.4f",
+                "Task %d | joint epoch %d/%d | loss=%.4f | replay=%.4f | replay_elbo=%.4f",
                 task_id,
                 epoch + 1,
                 epochs,
                 epoch_loss / max(epoch_steps, 1),
                 epoch_replay / max(epoch_steps, 1),
+                epoch_elbo / max(epoch_steps, 1),
             )
 
         return {
             "loss_joint": loss_sum / max(epochs, 1),
             "replay_loss": replay_sum / max(epochs, 1),
+            "replay_elbo": elbo_sum / max(epochs, 1),
             "proj_params_projected": float(projected),
             "proj_params_skipped": float(skipped),
         }
 
     def _joint_step(
         self, task_id: int, images: Tensor, labels: Tensor
-    ) -> tuple[float, float, int, int]:
+    ) -> tuple[float, float, float, int, int]:
         """
         One Phase-2 batch: CE + replay -> backward -> unscale -> project -> clip -> step.
 
         Returns:
-            (total_loss, replay_loss, n_params_projected, n_params_skipped)
+            (total_loss, replay_loss, replay_elbo, n_params_projected, n_params_skipped)
         """
         self.optimizer.zero_grad(set_to_none=True)
 
@@ -465,7 +518,7 @@ class Trainer:
             logits, _hidden = self.backbone(images, task_id=task_id)
             ce_loss = self._criterion(logits.float(), labels + self.backbone.label_offset(task_id))
 
-        replay_loss = self._replay_loss(task_id, n_samples=images.shape[0])
+        replay_loss, replay_elbo = self._replay_loss(task_id, n_samples=images.shape[0])
         total_loss = ce_loss + replay_loss
 
         self.scaler.scale(total_loss).backward()
@@ -487,30 +540,65 @@ class Trainer:
         if before is not None:
             n_projected, n_skipped = self._project_updates(before)
 
-        return total_loss.item(), replay_loss.item(), n_projected, n_skipped
+        return total_loss.item(), replay_loss.item(), replay_elbo, n_projected, n_skipped
 
-    def _replay_loss(self, task_id: int, n_samples: int) -> Tensor:
+    def _replay_loss(self, task_id: int, n_samples: int) -> tuple[Tensor, float]:
         """
-        Replay term for the current batch; zero when no earlier task is in the buffer.
+        Replay through the shared head for one Phase-2 batch.
 
-        Default: sample ``n_samples`` hidden states per earlier task from the SWR
-        generator and return the mean ELBO (kl_weight = beta), as in the original TODO.
-        It runs under no_grad: the sampled states do not depend on the backbone, so the
-        term carries no gradient, and the generator (trained in consolidate()) must not
-        collect stray gradients here. Replace this method to change what replay trains.
+        For every earlier task in the buffer, ``n_samples`` hidden states are generated
+        under no_grad, so nothing flows into the generator (it is trained in consolidate()).
+        The states do not depend on the backbone either, so the gradient reaches the shared
+        head only. On them the head is distilled from old_head, its frozen copy from the
+        start of this task:
+
+            loss = replay_weight · T² · KL( softmax(old_head(h)[:, :K] / T) ‖ softmax(head(h)[:, :K] / T) )
+
+        with T = training.replay_temperature and K from training.replay_kd_classes:
+          "old":  the classes seen before this task, class_offset(task_id).
+          "seen": also the current task's classes. A softmax over the old classes alone
+                  does not change when all old logits move together, which is how the
+                  current task's CE lowers them; with the new classes' columns included,
+                  the teacher also keeps the new classes as unlikely on old states as
+                  they were when the task started.
+        T² keeps the gradient on the scale of the CE (the softened KL shrinks it by ~T²).
+
+        The loss is zero with no earlier task in the buffer, with per-task heads (frozen
+        once their task ends: nothing to protect) and with replay_weight 0.
+
+        Returns:
+            (loss, elbo): loss is added to the CE. elbo is the generator's mean ELBO on the
+            same states (beta = training.kl_weight), computed without gradient: a monitored
+            value of the generator's health, not a training signal.
         """
+        zero = torch.zeros((), device=self.device)
         past = [t for t in self.buffer.task_ids() if t < task_id]
         if not past:
-            return torch.zeros((), device=self.device)
+            return zero, 0.0
 
         beta = float(self.cfg.training.get("kl_weight", 1.0))
-        losses = []
+        states, elbos = [], []
         with torch.no_grad():
             for t in past:
-                h_past = self.swr_gen.sample(t, n_samples, self.buffer.get_stats(t), self.device)
-                recon, mu_q, logvar_q = self.swr_gen(h_past, t)
-                losses.append(SWRGenerator.elbo_loss(recon, h_past, mu_q, logvar_q, beta=beta))
-        return torch.stack(losses).mean()
+                h = self.swr_gen.sample(t, n_samples, self.buffer.get_stats(t), self.device)
+                recon, mu_q, logvar_q = self.swr_gen(h, t)
+                elbos.append(SWRGenerator.elbo_loss(recon, h, mu_q, logvar_q, beta=beta))
+                states.append(h)
+        elbo = torch.stack(elbos).mean().item()
+
+        if self.old_head is None or self.replay_weight == 0.0:
+            return zero, elbo
+
+        k = self.backbone.class_offset(task_id)
+        if self.replay_kd_classes == "seen":
+            k += int(self.cfg.dataset.n_classes_per_task)
+        h = torch.cat(states)
+        T = self.replay_temperature
+        with torch.no_grad():
+            teacher = F.log_softmax(self.old_head(h)[:, :k] / T, dim=-1)
+        student = F.log_softmax(self.backbone.shared_head(h)[:, :k] / T, dim=-1)
+        kd = F.kl_div(student, teacher, reduction="batchmean", log_target=True) * (T * T)
+        return self.replay_weight * kd, elbo
 
     def _snapshot_projected(self) -> list[tuple[str, nn.Parameter, Tensor]]:
         """null_space: param. (name, parameter, copy) of every parameter with a projection."""

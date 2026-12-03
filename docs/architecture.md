@@ -46,8 +46,10 @@ Living design doc. Update this when the architecture changes — the proposal is
 ### Training loop
 
 1. **Awake phase** — supervised update on the current task's data (Phase 1 warmup, then Phase 2 joint,
-   where backbone updates are projected into the null space of the earlier tasks: per parameter, as
-   Mamba-CL, with `training.null_space: param`, or through `P = I − UUᵀ` on the features with `feature`).
+   where backbone updates are projected into the null space of the earlier tasks (per parameter, as
+   Mamba-CL, with `training.null_space: param`, or through `P = I − UUᵀ` on the features with `feature`) and,
+   with the shared head, the head is also trained on SWR-generated hidden states of earlier tasks: replay
+   through the head, decision 8).
 2. **Sleep phase (consolidation, Phase 3)** — `hippocortex.cl.consolidation.consolidate`. The backbone is not updated.
    a. Collect the real hidden states `H_N` of task `N` (eval mode, no gradients).
    b. Sample `Ĥ_past` for each prior task id from the SWR generator *as it is before this sleep*.
@@ -136,9 +138,21 @@ Still different from the baselines by default: CIFAR images are upsampled from 3
   - `param` (default): Mamba-CL's per-parameter null space, ported from `baselines/inf-ssm/mamba_cl.py` into `hippocortex/cl/param_null_space.py`. Every trainable backbone parameter (per block `x_proj_{step,B,C}` of both directions, `A_log`, `A_b_log`, `out_proj.weight`: 216 on Vim-small) has an `IntermReader` on its input. After each task, task 0 included, `Trainer.consolidate` reads those inputs over the task's train images (eval transform, eval mode, every parameter frozen) and adds them to one uncentred covariance per parameter, summed over tasks. Mamba-CL's adaptive SVD threshold picks the null space, and `P = η·N/‖N‖_F + (1 − η)·I` (`training.null_eta`, 0.95). In Phase 2 the **optimizer update** is projected (snapshot, step, project the change, AdamW weight decay included): on the right for `x_proj_*` / `out_proj`, on the left for `A_log` / `A_b_log`. Because ‖N‖_F = √k for a k-dimensional null space, η = 0.95 shrinks every update and prefers the null space rather than restricting the update to it, exactly as Mamba-CL. Cost on Vim-small: 216 covariances and 216 projections of 768 × 768 (about 1 GB of GPU memory), one full-precision pass over the task's train images per task.
   - `feature`: the older `NullSpaceProjector`, one basis of the feature width (384), so only `out_proj.weight` (first axis) can be projected, on the gradient before AdamW. `x_proj_*`, `A_log` and `A_b_log` have no such axis; they are skipped (logged once, counted in the metrics) and train unprotected.
   - With `param`, Phase 1 (warmup) updates are projected too, as Mamba-CL projects every step. With `feature`, Phase 1 is not projected.
-- The head is **not** projected. With per-task heads that protects nothing; with the shared head the old classes' columns are trained by the current task's CE, which is where replay of old hidden states through the head is meant to help.
+- The head is **not** projected. With per-task heads that protects nothing; with the shared head the old classes' columns are trained by the current task's CE, and replay through the head protects them instead (below).
 - The head learning rate is `lr × head_lr_scale` = 2e-4 × 50 = 1e-2, as Mamba-CL. The backbone lr is 2e-4.
-- Replay samples are generated in the backbone's output space, so a loss on them cannot change the backbone. The default replay term is a no-grad ELBO value kept for monitoring; `Trainer._replay_loss` is the one place to change it.
+- Replay samples are generated in the backbone's output space, so a loss on them cannot change the backbone, but it can train the head.
+
+**Replay through the shared head (Phase 2).** With one shared head, the current task's CE lowers the old classes' logits: Mamba-CL in this setting keeps TIL 94.94 but AA only 51.52 (table below). At the start of each task `t > 0` the trainer keeps a frozen copy of the shared head (`Trainer.old_head`). In every Phase-2 batch it samples, without gradient, `batch_size` hidden states per earlier task from the SWR generator, and adds
+
+`replay_weight · T² · KL( softmax(old_head(h)[:, :K] / T) ‖ softmax(head(h)[:, :K] / T) )`
+
+to the CE (`training.replay_weight` 1.0, `T = training.replay_temperature` 2.0). The gradient reaches the head only. `K` is set by `training.replay_kd_classes`:
+- `old` (default): the classes seen before task `t`. A softmax over the old classes does not change when all old logits move together, and the current task's CE lowers them mostly together. So this keeps the old classes' order among themselves but not their level against the new classes.
+- `seen`: also task `t`'s classes. The teacher then also keeps the new classes as unlikely on old states as they were when the task started, which keeps the old logits' level too.
+
+`tests/training/test_trainer_replay.py` shows both effects on the CPU stand-in.
+
+The generator's ELBO on the same states is logged as `replay_elbo` and is not trained. With `head_mode: per_task` the replay term is 0: old per-task heads are frozen once their task ends. Phase 1 (warmup) has no replay (the backbone is still projected with `null_space: param`), so the head drifts unprotected for `epochs_warmup` epochs before Phase 2 pulls it back towards the teacher (taken before warmup); `training.epochs_warmup=0` runs every epoch with replay.
 
 ---
 
