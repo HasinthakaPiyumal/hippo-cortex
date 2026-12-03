@@ -46,7 +46,8 @@ Living design doc. Update this when the architecture changes — the proposal is
 ### Training loop
 
 1. **Awake phase** — supervised update on the current task's data (Phase 1 warmup, then Phase 2 joint,
-   where backbone gradients are projected through `P = I − UUᵀ`).
+   where backbone updates are projected into the null space of the earlier tasks: per parameter, as
+   Mamba-CL, with `training.null_space: param`, or through `P = I − UUᵀ` on the features with `feature`).
 2. **Sleep phase (consolidation, Phase 3)** — `hippocortex.cl.consolidation.consolidate`. The backbone is not updated.
    a. Collect the real hidden states `H_N` of task `N` (eval mode, no gradients).
    b. Sample `Ĥ_past` for each prior task id from the SWR generator *as it is before this sleep*.
@@ -131,10 +132,12 @@ The protocol follows the shared-head baselines: Split-CIFAR100 **10×10 in natur
 Still different from the baselines by default: CIFAR images are upsampled from 32×32 with crop + flip only. `dataset.augment: inf_ssm` uses the baselines' own transforms (224 RandAugment, colour jitter, random erasing; ImageNet stats for train and CIFAR stats for eval, as in `baselines/inf-ssm/cl_datasets.py`). Mixup/cutmix and label smoothing are not implemented. Batch 64 (baselines 128), and 5 + 10 epochs per task (baselines 40).
 
 **Known limitations of the Phase 2 loop** (open design questions — see the `trainer.py` module docstring):
-- `NullSpaceProjector` holds a single basis of the feature width (384), so only `out_proj.weight` (first axis) can be projected. `x_proj_*`, `A_log` and `A_b_log` have no such axis; they are skipped (logged once, counted in the metrics) and train **unprotected**. Mamba-CL builds a separate basis per parameter from that layer's input activations.
+- **Null-space projection** (`training.null_space`):
+  - `param` (default): Mamba-CL's per-parameter null space, ported from `baselines/inf-ssm/mamba_cl.py` into `hippocortex/cl/param_null_space.py`. Every trainable backbone parameter (per block `x_proj_{step,B,C}` of both directions, `A_log`, `A_b_log`, `out_proj.weight`: 216 on Vim-small) has an `IntermReader` on its input. After each task, task 0 included, `Trainer.consolidate` reads those inputs over the task's train images (eval transform, eval mode, every parameter frozen) and adds them to one uncentred covariance per parameter, summed over tasks. Mamba-CL's adaptive SVD threshold picks the null space, and `P = η·N/‖N‖_F + (1 − η)·I` (`training.null_eta`, 0.95). In Phase 2 the **optimizer update** is projected (snapshot, step, project the change, AdamW weight decay included): on the right for `x_proj_*` / `out_proj`, on the left for `A_log` / `A_b_log`. Because ‖N‖_F = √k for a k-dimensional null space, η = 0.95 shrinks every update and prefers the null space rather than restricting the update to it, exactly as Mamba-CL. Cost on Vim-small: 216 covariances and 216 projections of 768 × 768 (about 1 GB of GPU memory), one full-precision pass over the task's train images per task.
+  - `feature`: the older `NullSpaceProjector`, one basis of the feature width (384), so only `out_proj.weight` (first axis) can be projected, on the gradient before AdamW. `x_proj_*`, `A_log` and `A_b_log` have no such axis; they are skipped (logged once, counted in the metrics) and train unprotected.
+  - With `param`, Phase 1 (warmup) updates are projected too, as Mamba-CL projects every step. With `feature`, Phase 1 is not projected.
 - The head is **not** projected. With per-task heads that protects nothing; with the shared head the old classes' columns are trained by the current task's CE, which is where replay of old hidden states through the head is meant to help.
 - The head learning rate is `lr × head_lr_scale` = 2e-4 × 50 = 1e-2, as Mamba-CL. The backbone lr is 2e-4.
-- Gradients are projected *before* AdamW, which rescales elements and can leave the null space; Mamba-CL projects the *update*.
 - Replay samples are generated in the backbone's output space, so a loss on them cannot change the backbone. The default replay term is a no-grad ELBO value kept for monitoring; `Trainer._replay_loss` is the one place to change it.
 
 ---

@@ -7,10 +7,12 @@ Three phases per task:
   1. Warmup:        Supervised CE on current task only.
                     No replay, no projection. ← IMPLEMENTED
   2. Joint:         CE on current task + replay term on SWR-generated past.
-                    Gradients are projected through NullSpaceProjector. ← IMPLEMENTED
+                    The backbone is protected by null-space projection
+                    (training.null_space, see below). ← IMPLEMENTED
   3. Consolidation: Collect the task's hidden states, fine-tune the SWR generator on them
                     plus replay of earlier tasks, then update StatsBuffer and
-                    NullSpaceProjector (consolidate()). No backbone update. ← IMPLEMENTED
+                    NullSpaceProjector (consolidate()); with null_space: param, also add the
+                    task to the per-parameter null space. No backbone update. ← IMPLEMENTED
                     training.consolidate: false skips it (tests that stub it).
 
 Heads: with a shared head (backbone head_mode="shared", the Inf-SSM protocol) the CE runs
@@ -25,16 +27,23 @@ its own head only (the task identity is given), which is easier and not comparab
 
 Phase 2 notes
 -------------
-* Projection scope. NullSpaceProjector holds one basis U of shape (d_model, k) built
-  from the backbone's pre-logits features, so it can only project a gradient that has a
-  d_model-sized axis: out_proj.weight (d_model, d_inner). x_proj_* (…, d_inner) and
-  A_log (d_inner, d_state) have no such axis and are SKIPPED (one-time warning; counts
-  are returned in the metrics). Until per-parameter bases exist (as in Mamba-CL's
-  ModAdam) those parameters train unprotected. Heads are never projected: per-task heads
-  only produce their own task's logits, and a shared head's old columns are what replay
-  through the head (not yet implemented) is meant to protect.
-* Projection point. The gradient is projected before AdamW, which rescales every element
-  and can move the update out of the null space. Mamba-CL projects the update instead.
+* Null-space projection, training.null_space:
+  - "param" (default, Mamba-CL as in baselines/inf-ssm/mamba_cl.py): every trainable
+    backbone parameter (x_proj_*, A_log, A_b_log, out_proj.weight) gets its own null space
+    from the covariance of its own input over all tasks so far (ParamNullSpace, extended
+    in consolidate() after every task). The optimizer UPDATE is projected: the parameters
+    are copied before the step, and after it each change is replaced by its projection.
+    Projecting the gradient instead would not be enough: Adam rescales every element and
+    can move it out of the null space again. training.null_eta weighs the projection.
+  - "feature": the older NullSpaceProjector, one basis U of shape (d_model, k) built from
+    the backbone's pre-logits features. It can only project a gradient that has a
+    d_model-sized axis: out_proj.weight (d_model, d_inner), on that output axis. x_proj_*,
+    A_log and A_b_log have no such axis and are SKIPPED (one-time warning; counts are
+    returned in the metrics). The gradient is projected, before AdamW.
+  With null_space: param, Phase 1 (warmup) updates are projected as well, as Mamba-CL
+  projects every epoch of a task (feature mode leaves Phase 1 unprojected). Heads are never projected: per-task heads only
+  produce their own task's logits, and a shared head's old columns are what replay through
+  the head (not yet implemented) is meant to protect.
 * Replay term. Past hidden states come from the SWR generator, i.e. they live in the
   output space of the backbone, so no replay loss on them can send gradient into the
   backbone. _replay_loss() is the single place to change that; the default is the
@@ -52,12 +61,14 @@ from hippocortex.models.backbone import MambaBackbone
 from hippocortex.models.swr_generator import SWRGenerator
 from hippocortex.cl.stats_buffer import StatsBuffer
 from hippocortex.cl.null_space_projector import NullSpaceProjector
+from hippocortex.cl.param_null_space import ParamNullSpace
 from hippocortex.cl.consolidation import collect_hidden_states, consolidate as run_consolidation
 from hippocortex.utils.logging import get_logger
 
 _log = get_logger(__name__)
 
 EVAL_MODES = ("class_il", "task_il")
+NULL_SPACE_MODES = ("param", "feature")
 
 
 def _make_grad_scaler(enabled: bool) -> torch.amp.GradScaler:
@@ -110,6 +121,17 @@ class Trainer:
         if self.eval_mode not in EVAL_MODES:
             raise ValueError(f"eval.mode must be one of {EVAL_MODES}, got {self.eval_mode!r}")
 
+        # Null-space protection of the backbone in Phase 2 (see the module docstring).
+        self.null_space = str(cfg.training.get("null_space", "param"))
+        if self.null_space not in NULL_SPACE_MODES:
+            raise ValueError(
+                f"training.null_space must be one of {NULL_SPACE_MODES}, got {self.null_space!r}"
+            )
+        self.param_null_space: ParamNullSpace | None = None
+        if self.null_space == "param":
+            eta = float(cfg.training.get("null_eta", 0.95))
+            self.param_null_space = ParamNullSpace(self.backbone.model, eta=eta)
+
         # Rebuilt for every task (see _build_optimizer). swr_gen is trained inside
         # consolidate() during the sleep phase, with swr_optimizer below.
         self.optimizer: torch.optim.Optimizer | None = None
@@ -123,10 +145,12 @@ class Trainer:
         self._warned_skipped_projection = False
 
         _log.info(
-            "Trainer initialised | device=%s | amp=%s | eval=%s | lr=%s | epochs_warmup=%d | epochs_joint=%d",
+            "Trainer initialised | device=%s | amp=%s | eval=%s | null_space=%s | lr=%s | "
+            "epochs_warmup=%d | epochs_joint=%d",
             self.device,
             self.use_amp,
             self.eval_mode,
+            self.null_space,
             cfg.training.lr,
             cfg.training.epochs_warmup,
             cfg.training.epochs_joint,
@@ -136,19 +160,24 @@ class Trainer:
     # Public API
     # ------------------------------------------------------------------
 
-    def train_task(self, task_id: int, loader: DataLoader) -> dict[str, float]:
+    def train_task(
+        self, task_id: int, loader: DataLoader, collect_loader: DataLoader | None = None
+    ) -> dict[str, float]:
         """
         Run all three phases for one task.
 
         Args:
-            task_id: Integer task index (0-based).
-            loader:  Training DataLoader for this task.
-                     Labels must be remapped to [0, n_classes_per_task) by the loader.
+            task_id:        Integer task index (0-based).
+            loader:         Training DataLoader for this task.
+                            Labels must be remapped to [0, n_classes_per_task) by the loader.
+            collect_loader: The task's train images with the eval transform, from which
+                            consolidation builds the per-parameter null space (Mamba-CL reads
+                            them without augmentation). None = ``loader``.
 
         Returns:
             Dict with keys: "task_id", "loss_warmup", "loss_joint",
             "loss_consolidation", "replay_loss", plus "proj_params_projected" and
-            "proj_params_skipped" (parameters whose gradient was / was not projected).
+            "proj_params_skipped" (parameters whose update / gradient was or was not projected).
         """
         self._start_task(task_id)
 
@@ -187,7 +216,7 @@ class Trainer:
         # Sleep: fine-tune the generator on this task + replay, store (µ, σ²), extend U.
         consolidation_loss = 0.0
         if self.cfg.training.get("consolidate", True):
-            consolidation_loss = self.consolidate(task_id, loader)
+            consolidation_loss = self.consolidate(task_id, loader, collect_loader)
             _log.info(
                 "Task %d | consolidation done | elbo=%.4f | buffer tasks=%s | projector rank=%d",
                 task_id,
@@ -252,18 +281,22 @@ class Trainer:
         _log.info("Task %d | %s top-1 acc=%.4f (%d/%d)", task_id, mode, acc, correct, total)
         return acc
 
-    def consolidate(self, task_id: int, loader: DataLoader) -> float:
+    def consolidate(
+        self, task_id: int, loader: DataLoader, collect_loader: DataLoader | None = None
+    ) -> float:
         """
         Phase 3 for ``task_id``: collect the task's hidden states from ``loader`` and run
         hippocortex.cl.consolidation.consolidate (CVAE fine-tune with replay of earlier
-        tasks, then StatsBuffer and NullSpaceProjector updates).
+        tasks, then StatsBuffer and NullSpaceProjector updates). With null_space: param, the
+        task's parameter inputs over ``collect_loader`` (default ``loader``) are then added to
+        the per-parameter null space, for every task including task 0.
 
         Returns:
             Mean ELBO of the CVAE fine-tune, for logging.
         """
         t = self.cfg.training
         hidden = collect_hidden_states(self.backbone, loader, self.device, autocast=self._autocast)
-        return run_consolidation(
+        elbo = run_consolidation(
             self.swr_gen,
             self.projector,
             self.buffer,
@@ -275,6 +308,21 @@ class Trainer:
             batch_size=int(t.get("cvae_batch_size", 256)),
             beta=float(t.get("kl_weight", 1.0)),
         )
+        if self.param_null_space is not None:
+            ns = self.param_null_space
+            ns.collect(self.backbone, loader if collect_loader is None else collect_loader)
+            ns.update()
+            dims = sorted(ns.null_dims.values())
+            _log.info(
+                "Task %d | per-parameter null space: %d parameters, null dims min %d / median %d "
+                "/ max %d",
+                task_id,
+                len(dims),
+                dims[0],
+                dims[len(dims) // 2],
+                dims[-1],
+            )
+        return elbo
 
     # ------------------------------------------------------------------
     # Task setup
@@ -337,8 +385,13 @@ class Trainer:
                     logits, _hidden = self.backbone(images, task_id=task_id)
                     loss = self._criterion(logits.float(), labels + offset)
                 self.scaler.scale(loss).backward()
+                # param: protect the backbone in Phase 1 too (Mamba-CL projects every epoch);
+                # without it the warmup epochs move the backbone with no protection at all
+                before = self._snapshot_projected() if self.param_null_space is not None else None
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
+                if before is not None:
+                    self._project_updates(before)
 
                 epoch_loss += loss.item()
                 epoch_steps += 1
@@ -419,15 +472,20 @@ class Trainer:
         # Gradients must be in true scale before they are projected and clipped.
         self.scaler.unscale_(self.optimizer)
 
-        n_projected, n_skipped = self._project_gradients()
+        if self.param_null_space is None:
+            n_projected, n_skipped = self._project_gradients()  # feature: the gradient
 
         grad_clip = self.cfg.training.get("grad_clip")
         if grad_clip is not None:
             params = [p for p in self.backbone.parameters() if p.requires_grad]
             torch.nn.utils.clip_grad_norm_(params, float(grad_clip))
 
+        # param: the update is projected, so keep the parameters from before the step.
+        before = self._snapshot_projected() if self.param_null_space is not None else None
         self.scaler.step(self.optimizer)
         self.scaler.update()
+        if before is not None:
+            n_projected, n_skipped = self._project_updates(before)
 
         return total_loss.item(), replay_loss.item(), n_projected, n_skipped
 
@@ -454,9 +512,50 @@ class Trainer:
                 losses.append(SWRGenerator.elbo_loss(recon, h_past, mu_q, logvar_q, beta=beta))
         return torch.stack(losses).mean()
 
+    def _snapshot_projected(self) -> list[tuple[str, nn.Parameter, Tensor]]:
+        """null_space: param. (name, parameter, copy) of every parameter with a projection."""
+        proj = self.param_null_space.proj
+        return [
+            (n, p, p.detach().clone())
+            for n, p in self.backbone.model.named_parameters()
+            if p.requires_grad and n in proj
+        ]
+
+    @torch.no_grad()
+    def _project_updates(self, before: list[tuple[str, nn.Parameter, Tensor]]) -> tuple[int, int]:
+        """
+        null_space: param. Replace the change each parameter just received from the optimizer
+        (AdamW's decoupled weight decay included) by its projection, as
+        baselines/inf-ssm/mamba_cl.py does. Before the first consolidation there is no null
+        space yet and nothing is touched.
+
+        Returns:
+            (n_projected, n_skipped): skipped = trainable backbone parameters with no null
+            space of their own (none on Vim-small or De-focus base).
+        """
+        ns = self.param_null_space
+        for name, p, p0 in before:
+            p.copy_(p0 + ns.project(name, p - p0))
+        if not ns.proj:
+            return 0, 0
+
+        skipped = [
+            n for n, p in self.backbone.model.named_parameters() if p.requires_grad and n not in ns.proj
+        ]
+        if skipped and not self._warned_skipped_projection:
+            self._warned_skipped_projection = True
+            _log.warning(
+                "Per-parameter null space: %d trainable parameters have no IntermReader "
+                "(they train unprojected), e.g. %s. This warning is shown once.",
+                len(skipped),
+                skipped[:3],
+            )
+        return len(before), len(skipped)
+
     def _project_gradients(self) -> tuple[int, int]:
         """
-        Project the backbone's p.grad through the null-space projector where its shape allows.
+        null_space: feature. Project the backbone's p.grad through the feature
+        NullSpaceProjector where its shape allows.
 
         Only backbone parameters (self.backbone.model) are considered; task heads are not
         projected (see the module docstring). NullSpaceProjector.project() acts on the LAST

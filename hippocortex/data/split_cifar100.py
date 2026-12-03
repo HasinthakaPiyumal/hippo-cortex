@@ -180,8 +180,9 @@ def _build_transform(
 
 @lru_cache(maxsize=None)
 def _load_cifar100(
-    root: str, train: bool, augment: str, normalize: str = "cifar"
+    root: str, train: bool, augment: str, normalize: str = "cifar", augmented: bool | None = None
 ) -> datasets.CIFAR100:
+    """``augmented``: use the train transform (default: for the train split only)."""
     if not is_available(root):
         raise FileNotFoundError(
             f"CIFAR-100 not found under {Path(root) / _EXTRACTED_DIR}. "
@@ -190,7 +191,7 @@ def _load_cifar100(
         )
     return datasets.CIFAR100(
         root=root, train=train, download=False,
-        transform=_build_transform(augment, normalize, train=train),
+        transform=_build_transform(augment, normalize, train=train if augmented is None else augmented),
     )
 
 
@@ -230,6 +231,7 @@ def get_task_loaders(
     n_tasks: int = N_TASKS,
     class_order: str = "random",
     normalize: str = "cifar",
+    eval_transform: bool = False,
 ) -> DataLoader:
     """
     Return a DataLoader for a single task of Split-CIFAR100.
@@ -247,11 +249,14 @@ def get_task_loaders(
         n_tasks:     Number of tasks; must divide 100 (10 x 10 for the Inf-SSM protocol).
         class_order: "random" (seeded permutation) or "natural" (0..99).
         normalize:   "cifar" or "imagenet" mean/std.
+        eval_transform: The "train" split with the eval transform (no augmentation) and no
+                     shuffling: the task's train images as Mamba-CL reads them for its
+                     null-space statistics. The other splits always use the eval transform.
 
     Returns:
         DataLoader yielding (images (B, 3, 32, 32), or (B, 3, 224, 224) with "inf_ssm",
         labels in [0, 100 / n_tasks)).
-        Shuffled for "train" only.
+        Shuffled for "train" only (and not with eval_transform).
     """
     if not (0 <= task_id < n_tasks):
         raise ValueError(f"task_id must be in [0, {n_tasks}), got {task_id}")
@@ -260,11 +265,12 @@ def get_task_loaders(
 
     root_path = Path(root)
     train = split == "train"
+    augmented = train and not eval_transform
     mode = resolve_augment(augment)
-    # Only "inf_ssm" changes the eval transform; the others share one cached test set.
-    if not train and mode != "inf_ssm":
+    # Only "inf_ssm" changes the eval transform; the others share one cached set per split.
+    if not augmented and mode != "inf_ssm":
         mode = "none"
-    base = _load_cifar100(str(root_path), train, mode, normalize)
+    base = _load_cifar100(str(root_path), train, mode, normalize, augmented)
 
     task_classes = get_task_classes(seed, n_tasks, class_order)
     if n_tasks == N_TASKS and class_order == "random":
@@ -273,7 +279,7 @@ def get_task_loaders(
     return DataLoader(
         _TaskDataset(base, task_classes[task_id]),
         batch_size=batch_size,
-        shuffle=train,
+        shuffle=augmented,
         num_workers=num_workers,
         pin_memory=pin_memory,
     )
