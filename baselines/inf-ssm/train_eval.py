@@ -102,9 +102,12 @@ def get_args():
     p.add_argument('--sleep', type=str2bool, default=None, help='run the sleep phase after every task (default: only for hippocortex)')
     p.add_argument('--sleep_variants', nargs='+', default=['class_lowrank', 'class_gauss', 'class_cvae'],
                    help='memory traces, each with its own head copy: class_lowrank (main), class_gauss, class_cvae, '
-                        'class_lowrank_sdc (drift compensated); diagnostics: oracle_stale, oracle_current')
+                        'class_lowrank_sdc / class_lowrank_ldc (drift compensated: mean shift / linear map); '
+                        'diagnostics: oracle_stale, oracle_current')
     p.add_argument('--sleep_sdc_scale', type=float, default=0.25,
                    help='class_lowrank_sdc: kernel bandwidth as a fraction of the median squared distance to a class mean')
+    p.add_argument('--sleep_ldc_ridge', type=float, default=0.1,
+                   help='class_lowrank_ldc: ridge toward the identity map, relative to the mean feature variance')
     p.add_argument('--sleep_rank', type=int, default=16, help='class_lowrank: principal directions kept per class')
     p.add_argument('--sleep_samples', type=int, default=200, help='generated features per seen class at each sleep')
     p.add_argument('--sleep_steps', type=int, default=200, help='Adam steps on the head per sleep')
@@ -553,7 +556,8 @@ def build_sleep(args, model: nn.Module):
     from hippocortex.cl.sleep import SleepPhase
     return SleepPhase(feature_dim=model.head.in_features, n_classes=args.nb_classes, variants=tuple(args.sleep_variants),
                       rank=args.sleep_rank, samples_per_class=args.sleep_samples, steps=args.sleep_steps, lr=args.sleep_lr,
-                      cvae_epochs=args.sleep_cvae_epochs, sdc_scale=args.sleep_sdc_scale, seed=args.seed, device=DEVICE)
+                      cvae_epochs=args.sleep_cvae_epochs, sdc_scale=args.sleep_sdc_scale,
+                      ldc_ridge=getattr(args, 'sleep_ldc_ridge', 0.1), seed=args.seed, device=DEVICE)
 
 
 def task_features(R: Run, model: nn.Module, train_dataset, t: int) -> tuple[Tensor, Tensor]:
@@ -564,7 +568,7 @@ def task_features(R: Run, model: nn.Module, train_dataset, t: int) -> tuple[Tens
 
 def run_sleep(R: Run, t: int, model: nn.Module, train_dataset, old_feats: Tensor | None = None) -> None:
     """After task t: the task's train features (eval transform) -> memory traces -> replay into every head copy.
-    old_feats: the same images through the backbone before task t (class_lowrank_sdc)."""
+    old_feats: the same images through the backbone before task t (class_lowrank_sdc / _ldc)."""
     _stimer = ttime()
     current = None
     if 'oracle_current' in R.sleep.variants:  # diagnostic: every seen class through the current backbone
@@ -757,7 +761,7 @@ def main():
     last = min(args.num_tasks, args.max_tasks) if args.max_tasks > 0 else args.num_tasks
     for t in range(tasks_done, last):
         old_feats = None
-        if R.sleep is not None and 'class_lowrank_sdc' in R.sleep.variants and t > 0:
+        if R.sleep is not None and {'class_lowrank_sdc', 'class_lowrank_ldc'} & set(R.sleep.variants) and t > 0:
             # before training task t the model is the end-of-task-(t-1) one, also after a mid-task resume
             # (setup_checkpointing loads task_end.pt; the epoch state is only loaded inside train_one_task)
             old_feats, _ = task_features(R, model, loader_train.dataset, t)

@@ -7,7 +7,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from hippocortex.cl.sleep import SLEEP_VARIANTS, DiagStats, LowRankStats, SleepPhase
+from hippocortex.cl.sleep import SLEEP_VARIANTS, DiagStats, LowRankStats, SleepPhase, fit_drift_map
 
 D, C, PER = 16, 20, 5  # feature dim, classes, classes per task
 BASE = ("class_lowrank", "class_gauss", "class_cvae")
@@ -222,3 +222,67 @@ def test_sdc_state_round_trip():
     for c in range(2 * PER):
         torch.testing.assert_close(b.lowrank_sdc.store[c][0], a.lowrank_sdc.store[c][0])
         torch.testing.assert_close(b.stale[c], a.stale[c])
+
+
+# ── linear drift compensation (class_lowrank_ldc) ────────────────────────────
+
+def random_affine(seed=3):
+    g = torch.Generator().manual_seed(seed)
+    q, _ = torch.linalg.qr(torch.randn(D, D, generator=g))
+    a = q * (1 + 0.3 * torch.rand(D, generator=g))  # rotation with per-axis scaling
+    return a, torch.randn(D, generator=g)
+
+
+def test_fit_drift_map_recovers_an_affine_map():
+    x = torch.randn(500, D, generator=torch.Generator().manual_seed(0)) * 2
+    a, b = random_affine()
+    a_hat, b_hat = fit_drift_map(x, x @ a + b, ridge=1e-8)
+    torch.testing.assert_close(a_hat, a, rtol=0, atol=1e-4)
+    torch.testing.assert_close(b_hat, b, rtol=0, atol=1e-4)
+
+
+def test_fit_drift_map_keeps_unseen_directions_as_identity():
+    """Old features only span the first half of the dims: the other half must stay put, not collapse to 0."""
+    g = torch.Generator().manual_seed(0)
+    x = torch.zeros(400, D)
+    x[:, : D // 2] = torch.randn(400, D // 2, generator=g)
+    a, _ = fit_drift_map(x, x + 1.0, ridge=0.1)
+    torch.testing.assert_close(a[D // 2:, D // 2:], torch.eye(D - D // 2), rtol=0, atol=1e-6)
+
+
+def test_ldc_follows_a_linear_drift_of_the_backbone_mean_and_covariance():
+    x, y = clusters()
+    a, b = random_affine()
+    sp = phase(variants=("class_lowrank", "class_lowrank_ldc"), rank=D, steps=0, ldc_ridge=1e-8)
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    out = sp.sleep(x1 @ a + b, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    assert out["ldc_fit"] == pytest.approx(0.0, abs=1e-6)
+    for c in range(PER):
+        xc = x0[y0 == c] @ a + b                       # where class c's features are now
+        torch.testing.assert_close(sp.lowrank_ldc.store[c][0], xc.mean(0), rtol=0, atol=1e-3)
+        cov = torch.cov(xc.T, correction=0)
+        torch.testing.assert_close(sp.lowrank_ldc.covariance(c), cov, rtol=0, atol=1e-3)
+        torch.testing.assert_close(sp.lowrank.store[c][0], x0[y0 == c].mean(0), rtol=0, atol=1e-4)  # unchanged
+
+
+def test_ldc_without_old_features_is_reported_as_skipped():
+    x, y = clusters()
+    sp = phase(variants=("class_lowrank_ldc",), steps=0)
+    sp.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
+    assert sp.sleep(*task(x, y, 1), trained_head(x, y, 1), PER, 2 * PER)["ldc_fit"] == -1.0
+
+
+def test_ldc_state_round_trip():
+    x, y = clusters()
+    a = phase(variants=("class_lowrank_ldc",), steps=5)
+    x0, y0 = task(x, y, 0)
+    a.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    a.sleep(x1 * 1.1 + 1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    b = phase(variants=("class_lowrank_ldc",), seed=9)
+    b.load_state_dict(a.state_dict())
+    for c in range(2 * PER):
+        for ta, tb in zip(a.lowrank_ldc.store[c], b.lowrank_ldc.store[c]):
+            torch.testing.assert_close(ta, tb)
