@@ -102,3 +102,76 @@ Consider a 3-task (`T = 3`, `k = 2`) comparison between a naive **Plastic** head
 - **Never compare a Class-IL run directly against a Task-IL number** in the same column.
 - When aggregating across tasks with equal class counts (e.g., `10 × 10` or `20 × 5` on Split-CIFAR100), unweighted mean across tasks equals sample-weighted mean across test images. If task sizes ever differ, report sample-weighted accuracy explicitly.
 - When comparing Mamba-CL under its original protocol vs. Inf-SSM's shared-head protocol, include the protocol footnote from `eval_baseline.py` noting parameter count and head mode differences.
+
+---
+
+## 5. Fair Variant-Selection Protocol (Preventing Test-Set Leakage)
+
+Split-CIFAR100 provides a fixed official test set (`100` images per class, `10,000` total). To prevent hyperparameter overfitting and test-set leakage during method/ablation selection:
+
+1. **Carve a 10% held-out validation split from the training set** of each task (stratified per class: `450` train / `50` val images per class in CIFAR-100) using a fixed split seed separate from the model training seed.
+2. **Use only the validation split** to pick among sleep variants (e.g., drift-mapped vs. stale sleep vs. plain head), learning rates, `null_eta`, `kl_weight`, `replay_weight`, or rank budgets.
+3. **Freeze the selected configuration before evaluating on the official test set.** Report official test-set numbers once for the frozen configuration across all evaluation seeds (e.g., `0, 10, 100`).
+4. **Never report a "best-of-sweep" test-set row** without marking it as exploratory and keeping it outside the headline comparison table.
+
+---
+
+## 6. Multi-Seed Statistical Testing Guidelines
+
+Stage 1 uses paired seeds (typically `0, 10, 100`) so every method sees the same task order and data shuffling per seed.
+
+- **Summary statistics:** Report **mean ± sample standard deviation** (`ddof=1`). If only a single seed (`n = 1`) is available (for example, when an upstream authors' task-0 checkpoint exists only for seed `0`), report the point estimate cleanly without `±` or a fake `0.00` standard deviation, and explicitly note the single-seed caveat in the table caption.
+- **Two-sided paired t-test:** Compare matched seed pairs `d_s = M_A(s) - M_B(s)` on `AA` and `FM`:
+  $$t = \frac{\bar{d}}{s_d / \sqrt{n}}, \quad \text{df} = n - 1.$$
+  Use SciPy (`scipy.stats.t`) when installed; `scripts/stage1_stats_report.py` falls back to an exact regularized incomplete beta implementation if SciPy is absent.
+- **Low power at `n = 3` (`df = 2`):** The two-sided critical value at `alpha = 0.05` is $t_{0.975, 2} \approx 4.303$ (vs. `2.776` at `n = 5` and `2.262` at `n = 10`). With only 3 seeds, small or moderate real gains routinely yield `p > 0.05`, while tiny paired variance can inflate `|t|` and Cohen's `d_z`. Always inspect the **95% confidence interval** and **absolute gain in percentage points** alongside `p`.
+- **Multiple-comparison corrections:** When testing `m` method pairs on the same metric family, adjust raw p-values using both:
+  - **Holm-Bonferroni** (step-down, controls family-wise error rate / FWER — preferred for headline claims).
+  - **Benjamini-Hochberg** (step-up, controls false discovery rate / FDR — informative for exploratory ablations).
+- **Effect size:** Report paired Cohen's $d_z = \bar{d} / s_d$. When $s_d = 0$, `d_z` is undefined (`N/A` in `stage1_stats_report.py`) and the test is flagged as `zero_variance`.
+- **Re-running offline:**
+
+  ```bash
+  python scripts/stage1_stats_report.py --demo
+  python scripts/stage1_stats_report.py --input path/to/runs.json --out-dir results/stage1_split_cifar100/stats_report --format all
+  ```
+
+---
+
+## 7. W&B Logging Schema & Resume Support
+
+HippoCortex Stage 1 runs log to project **`hippocortex-stage1`** (`experiments/stage1_split_cifar100/config.yaml`: `logging.wandb_project`). All wrapper calls in `hippocortex/utils/wandb_logger.py` are safe no-ops when `logging.use_wandb: false` or `wandb` is not installed.
+
+### Metric Key Mapping
+
+| Method / Project | Task Index Key | Headline Keys | Per-Task Matrix Keys | Source |
+| --- | --- | --- | --- | --- |
+| `mamba_cl` (original protocol) | `task` | `class_inc_last_acc` → `AA`, `class_inc_last_forg` → `FM` | Not logged (`BWT` is `None`) | `eval_baseline.py` `_WANDB_KEY_MAP` |
+| `inf_ssm` (and shared-head `mamba_cl`) | `task` | `AA`, `AIA`, `FM`, `TIL_AA` → `TIL` | `test/class_<i>_acc` (fractions) | `eval_baseline.py` `_WANDB_KEY_MAP`, `_CLASS_ACC_RE` |
+| `hippocortex` (`hippocortex-stage1`) | `task` | `AA`, `AIA`, `FM` (summary logs `AA`, `AIA`, `FM`, `memory_mb`, `peak_gpu_mb`, `seed`) | `acc/task_<eval_id>` | `experiments/stage1_split_cifar100/run.py` |
+| `hippocortex` trainer & memory keys | `task` | `loss_warmup`, `loss_joint`, `loss_consolidation`, `replay_loss`, `replay_elbo`, `proj_params_projected`, `proj_params_skipped` | `memory/gpu_allocated_mb`, `memory/cpu_rss_mb`, `memory/swr_buffer_mb` | `run.py`, `test_wandb_logger.py` |
+
+### Resume Support
+
+1. On first start, `wandb_logger.init(cfg)` calls `wandb.init(..., id=None, resume="allow")` and writes the assigned run ID to `{checkpoint_dir}/wandb_run_id.txt`.
+2. On a resumed session, `init(cfg)` reads `{checkpoint_dir}/wandb_run_id.txt` and passes `id=<saved_id>, resume="allow"`, ensuring subsequent tasks append to the same W&B run.
+3. When reading a resumed run back, `eval_baseline.fetch_wandb_run(...)` groups rows by `int(row["task"])` and keeps the **last** row per task (deduplicating retried tasks).
+4. Set `WANDB_API_KEY` via environment variable (or `WANDB_MODE=disabled` for offline runs). Never commit API keys or `.env` files.
+
+---
+
+## 8. Memory Accounting Guide
+
+Always separate **transient peak training memory** from **persistent continual-learning state**:
+
+| Category | What It Measures | How It Is Measured | Units |
+| --- | --- | --- | --- |
+| **Peak GPU VRAM** | Activations, optimizer states, gradients, backbone weights during training | `MemoryTracker.peak_gpu_mb` / snapshot `gpu_peak_allocated_mb` (`torch.cuda.max_memory_allocated`) | MiB |
+| **Peak CPU RSS** | Host process resident memory (dataloader buffers, tensors, Python runtime) | `MemoryTracker.peak_cpu_rss_mb` (`psutil.Process().memory_info().rss`) | MiB |
+| **Persistent replay state** | Retained state needed across future tasks (e.g., `StatsBuffer` `(μ, σ²)` tensors) | `buffer.memory_bytes() / (1024 ** 2)` via `SWRBufferProtocol` | MiB |
+
+- `StatsBuffer.memory_bytes()` satisfies the exact contract `len(task_ids) * d_model * 2 * element_size` (e.g., for `T = 10` tasks, `d_model = 384`, `float32`: `10 × 384 × 2 × 4 = 30,720 bytes ≈ 0.0293 MiB`).
+- `MemoryTracker.summary()` reports `constant_footprint_ok`, which checks whether per-task GPU allocation deltas stay within `< 5.0 MB` between `task_start(t)` and `task_end(t)`.
+- Note: on CPU-only hosts where CUDA is unavailable, `MemoryTracker` warns once and sets GPU fields to `0.0` while still recording valid `cpu_rss_mb`, `cpu_vms_mb`, and `swr_buffer_mb`.
+- In `scripts/stage1_stats_report.py`, **accuracy gain per MB** divides `AA` gain (`pp` over baseline) strictly by the **delta in persistent replay-state footprint (`Δ MB`)**, keeping transient peak VRAM/RSS reported in adjacent columns so memory efficiency claims stay apples-to-apples.
+
