@@ -101,7 +101,10 @@ def get_args():
     # HippoCortex sleep phase (on by default with --cl_method hippocortex)
     p.add_argument('--sleep', type=str2bool, default=None, help='run the sleep phase after every task (default: only for hippocortex)')
     p.add_argument('--sleep_variants', nargs='+', default=['class_lowrank', 'class_gauss', 'class_cvae'],
-                   help='memory traces, each with its own head copy: class_lowrank (main), class_gauss, class_cvae')
+                   help='memory traces, each with its own head copy: class_lowrank (main), class_gauss, class_cvae, '
+                        'class_lowrank_sdc (drift compensated); diagnostics: oracle_stale, oracle_current')
+    p.add_argument('--sleep_sdc_scale', type=float, default=0.25,
+                   help='class_lowrank_sdc: kernel bandwidth as a fraction of the median squared distance to a class mean')
     p.add_argument('--sleep_rank', type=int, default=16, help='class_lowrank: principal directions kept per class')
     p.add_argument('--sleep_samples', type=int, default=200, help='generated features per seen class at each sleep')
     p.add_argument('--sleep_steps', type=int, default=200, help='Adam steps on the head per sleep')
@@ -149,6 +152,8 @@ def get_args():
                                                               'accumulation; same update as the full batch, less memory. 0 = off')
     p.add_argument('--grad_ckpt', type=str2bool, default=False, help='recompute each Vim block in backward: much less memory, ~30%% slower')
     # logging and checkpoints
+    p.add_argument('--max_tasks', type=int, default=0, help='stop after this many tasks (short diagnostic runs); 0 = all')
+    p.add_argument('--run_tag', default='', help='appended to the run name, e.g. to keep a diagnostic run apart from the main one')
     p.add_argument('--use_wandb', action='store_true')
     p.add_argument('--wandb_project', default='inf-ssm-baseline')
     p.add_argument('--progress_interval', type=float, default=0, help='seconds between tqdm progress updates; 0 disables the bars')
@@ -187,7 +192,8 @@ def run_name(args) -> str:
         lam += "_sleep"
     if getattr(args, 'sleep', False):
         lam += f"_k{args.sleep_rank}"
-    return f"inf_ssm_{args.cl_method}{lam}_{args.model}_{args.dataset}_t{args.num_tasks}_e{args.epochs}_seed_{args.seed}"
+    tag = f"_{args.run_tag}" if getattr(args, 'run_tag', '') else ""
+    return f"inf_ssm_{args.cl_method}{lam}_{args.model}_{args.dataset}_t{args.num_tasks}_e{args.epochs}_seed_{args.seed}{tag}"
 
 
 def uses_null_space(args) -> bool:
@@ -526,8 +532,10 @@ def features(R: Run, model: nn.Module, dataset) -> tuple[Tensor, Tensor]:
     was_training = model.training
     model.eval()
     fwd = maybe_parallel(R, FeatureNet(model))
+    # its own generator: the worker seeds must not come from the global RNG, so the sleep's feature passes leave the
+    # training randomness (and therefore the training head) exactly as in a --cl_method mamba_cl run
     loader = DataLoader(dataset, sampler=SequentialSampler(dataset), batch_size=R.args.batch_size * 2,
-                        num_workers=R.args.workers, pin_memory=True)
+                        num_workers=R.args.workers, pin_memory=True, generator=torch.Generator().manual_seed(0))
     xs, ys = [], []
     for images, target in loader:
         with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=R.args.use_amp):
@@ -545,21 +553,33 @@ def build_sleep(args, model: nn.Module):
     from hippocortex.cl.sleep import SleepPhase
     return SleepPhase(feature_dim=model.head.in_features, n_classes=args.nb_classes, variants=tuple(args.sleep_variants),
                       rank=args.sleep_rank, samples_per_class=args.sleep_samples, steps=args.sleep_steps, lr=args.sleep_lr,
-                      cvae_epochs=args.sleep_cvae_epochs, seed=args.seed, device=DEVICE)
+                      cvae_epochs=args.sleep_cvae_epochs, sdc_scale=args.sleep_sdc_scale, seed=args.seed, device=DEVICE)
 
 
-def run_sleep(R: Run, t: int, model: nn.Module, train_dataset) -> None:
-    """After task t: the task's train features (eval transform) -> memory traces -> replay into every head copy."""
-    _stimer = ttime()
+def task_features(R: Run, model: nn.Module, train_dataset, t: int) -> tuple[Tensor, Tensor]:
+    """Train features of task t with the eval transform (the sleep's view of the task)."""
     train_dataset.set_task(t)
-    feats, labels = features(R, model, mamba_cl.eval_view(train_dataset, build_transform(False, R.args)))
+    return features(R, model, mamba_cl.eval_view(train_dataset, build_transform(False, R.args)))
+
+
+def run_sleep(R: Run, t: int, model: nn.Module, train_dataset, old_feats: Tensor | None = None) -> None:
+    """After task t: the task's train features (eval transform) -> memory traces -> replay into every head copy.
+    old_feats: the same images through the backbone before task t (class_lowrank_sdc)."""
+    _stimer = ttime()
+    current = None
+    if 'oracle_current' in R.sleep.variants:  # diagnostic: every seen class through the current backbone
+        parts = [task_features(R, model, train_dataset, j) for j in range(t)]
+    feats, labels = task_features(R, model, train_dataset, t)
+    if 'oracle_current' in R.sleep.variants:
+        parts.append((feats, labels))
+        current = (torch.cat([f for f, _ in parts]), torch.cat([y for _, y in parts]))
     cpt = R.args.n_classes_per_task
-    out = R.sleep.sleep(feats, labels, model.head, t * cpt, (t + 1) * cpt)
+    out = R.sleep.sleep(feats, labels, model.head, t * cpt, (t + 1) * cpt, old_feats=old_feats, current=current)
     print(f"Task [{t + 1}/{R.args.num_tasks}]:: sleep on {len(feats)} features took {ttime() - _stimer:.0f}s; final replay CE "
           + " ".join(f"{k}={v:.3f}" for k, v in out.items()), flush=True)
     if R.args.use_wandb:
         import wandb
-        wandb.log({'task': t, **{f'sleep/{k}/loss': v for k, v in out.items()}})
+        wandb.log({'task': t, **{(f'sleep/{k}/loss' if k in R.sleep.variants else f'sleep/{k}'): v for k, v in out.items()}})
 
 
 @torch.no_grad()
@@ -734,11 +754,17 @@ def main():
     if args.use_wandb:
         init_wandb(R)
 
-    for t in range(tasks_done, args.num_tasks):
+    last = min(args.num_tasks, args.max_tasks) if args.max_tasks > 0 else args.num_tasks
+    for t in range(tasks_done, last):
+        old_feats = None
+        if R.sleep is not None and 'class_lowrank_sdc' in R.sleep.variants and t > 0:
+            # before training task t the model is the end-of-task-(t-1) one, also after a mid-task resume
+            # (setup_checkpointing loads task_end.pt; the epoch state is only loaded inside train_one_task)
+            old_feats, _ = task_features(R, model, loader_train.dataset, t)
         if t > 0 or args.full_run:
             train_one_task(R, t, model, loader_train, loader_val, criterion, mixup_fn)
         if R.sleep is not None:
-            run_sleep(R, t, model, loader_train.dataset)
+            run_sleep(R, t, model, loader_train.dataset, old_feats)
         result = cl_evaluate(R, model, loader_test, t)
         for k, v in result.items():
             R.accum.setdefault(k, []).append(v)
