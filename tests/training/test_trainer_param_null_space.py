@@ -113,6 +113,23 @@ def test_eta_one_update_has_no_component_in_the_protected_directions():
         assert leak.norm() < 1e-4 * delta.norm(), f"{name} moved in a protected direction"
 
 
+def test_warmup_updates_are_projected_too():
+    """Phase 1 must not move the backbone in the protected directions either (Mamba-CL projects every epoch)."""
+    tr = make_trainer(null_eta=1.0, epochs_warmup=1, epochs_joint=0)
+    tr.train_task(0, make_loader(0))
+    tr._start_task(1)
+    before = {n: p.detach().clone() for n, p in trainable(tr).items()}
+    tr._run_warmup(1, make_loader(1))
+    ns = tr.param_null_space
+    for name, p in trainable(tr).items():
+        delta = p.detach() - before[name]
+        _, S, Vt = torch.linalg.svd(ns.cov[name], full_matrices=True)
+        prot = Vt[~adaptive_threshold(S)]
+        leak = prot @ delta if ns.side[name] == "left" else delta @ prot.T
+        assert delta.norm() > 0, f"{name} did not move in warmup"
+        assert leak.norm() < 1e-4 * delta.norm(), f"{name} moved in a protected direction in warmup"
+
+
 def test_eta_zero_changes_nothing():
     projected = make_trainer(null_eta=0.0)
     unprojected = make_trainer(null_eta=0.0)

@@ -40,7 +40,8 @@ Phase 2 notes
     d_model-sized axis: out_proj.weight (d_model, d_inner), on that output axis. x_proj_*,
     A_log and A_b_log have no such axis and are SKIPPED (one-time warning; counts are
     returned in the metrics). The gradient is projected, before AdamW.
-  Phase 1 (warmup) is never projected. Heads are never projected: per-task heads only
+  With null_space: param, Phase 1 (warmup) updates are projected as well, as Mamba-CL
+  projects every epoch of a task (feature mode leaves Phase 1 unprojected). Heads are never projected: per-task heads only
   produce their own task's logits, and a shared head's old columns are what replay through
   the head (not yet implemented) is meant to protect.
 * Replay term. Past hidden states come from the SWR generator, i.e. they live in the
@@ -384,8 +385,13 @@ class Trainer:
                     logits, _hidden = self.backbone(images, task_id=task_id)
                     loss = self._criterion(logits.float(), labels + offset)
                 self.scaler.scale(loss).backward()
+                # param: protect the backbone in Phase 1 too (Mamba-CL projects every epoch);
+                # without it the warmup epochs move the backbone with no protection at all
+                before = self._snapshot_projected() if self.param_null_space is not None else None
                 self.scaler.step(self.optimizer)
                 self.scaler.update()
+                if before is not None:
+                    self._project_updates(before)
 
                 epoch_loss += loss.item()
                 epoch_steps += 1
