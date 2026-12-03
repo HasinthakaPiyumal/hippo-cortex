@@ -58,7 +58,7 @@ def make_run(tmp_path=None):
     R.args = argparse.Namespace(
         batch_size=4, workers=0, use_amp=False, data_parallel=False, n_classes_per_task=PER, num_tasks=N_CLASSES // PER,
         nb_classes=N_CLASSES, sleep_variants=VARIANTS, sleep_rank=4, sleep_samples=10, sleep_steps=20, sleep_lr=1e-2,
-        sleep_cvae_epochs=1, seed=0, use_wandb=False, input_size=32, eval_crop_ratio=0.875, dataset='cifar100',
+        sleep_cvae_epochs=1, sleep_sdc_scale=0.25, seed=0, use_wandb=False, input_size=32, eval_crop_ratio=0.875, dataset='cifar100',
         ckpt_dir=str(tmp_path) if tmp_path else '', hf_repo='', cl_method='hippocortex', null_eta=0.95, optim='mamba_cl',
         lr=2e-4, model='vim_small', epochs=1, reg_lambda=0.)
     R.args.sleep = True
@@ -143,3 +143,46 @@ def test_sleep_state_survives_the_task_checkpoint(tmp_path, monkeypatch):
     for v in VARIANTS:
         torch.testing.assert_close(R2.sleep.heads[v].weight, R.sleep.heads[v].weight)
     assert R2.sleep.seen == R.sleep.seen
+
+
+def test_feature_passes_leave_the_global_rng_alone():
+    """The sleep's feature passes must not draw from the global RNG, or the training head would differ from mamba_cl."""
+    R = make_run()
+    R.args.workers = 1  # a worker DataLoader draws its base seed from its generator
+    model = tiny_model()
+    ds = SeqImages()
+    ds.set_task(0)
+    torch.manual_seed(3)
+    expected = torch.rand(3)
+    torch.manual_seed(3)
+    train_eval.features(R, model, ds)
+    assert torch.equal(torch.rand(3), expected)
+
+
+def test_sdc_and_oracles_through_the_harness():
+    R = make_run()
+    R.args.sleep_variants = ["class_lowrank_sdc", "oracle_stale", "oracle_current"]
+    R.sleep_accum = {v: {} for v in R.args.sleep_variants}
+    model = tiny_model()
+    R.sleep = train_eval.build_sleep(R.args, model)
+    train, test = SeqImages(), SeqImages(seed=1)
+    train_eval.run_sleep(R, 0, model, train)
+    old, _ = train_eval.task_features(R, model, train, 1)
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if "out_proj" in n:
+                p.add_(0.05)  # "train" task 1: the backbone moves
+    train_eval.run_sleep(R, 1, model, train, old_feats=old)
+    assert R.sleep.seen == list(range(N_CLASSES))
+    # SDC moved the task-0 means away from where task-0's features were when it was learned (oracle_stale keeps those)
+    stale_mean = R.sleep.stale[0].mean(0)
+    assert (R.sleep.lowrank_sdc.store[0][0] - stale_mean).norm() > 1e-4
+    for variant, res in train_eval.sleep_evaluate(R, model, _loader(test), 1).items():
+        assert 0 <= res["mean_class_acc"] <= 1, variant
+
+
+def test_run_tag_and_max_tasks(monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["train_eval.py", "-d", "cifar100", "-t", "10", "--optim", "mamba_cl",
+                                      "--cl_method", "hippocortex", "--run_tag", "diag", "--max_tasks", "3"])
+    args = train_eval.get_args()
+    assert args.max_tasks == 3 and train_eval.run_name(args).endswith("_seed_0_diag")
