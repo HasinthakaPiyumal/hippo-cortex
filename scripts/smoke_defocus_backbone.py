@@ -103,6 +103,8 @@ def main() -> int:
     cfg.training.epochs_warmup = 1
     cfg.training.epochs_joint = 1
     cfg.dataset.n_classes_per_task = N_CLASSES
+    # The checks below cover the feature projector; the CPU stand-in has no IntermReaders.
+    cfg.training.null_space = "feature"
     device = torch.device("cuda" if cuda else "cpu")
     backbone.to(device)
 

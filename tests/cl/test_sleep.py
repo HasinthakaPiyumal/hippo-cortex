@@ -10,6 +10,7 @@ import torch.nn as nn
 from hippocortex.cl.sleep import SLEEP_VARIANTS, DiagStats, LowRankStats, SleepPhase
 
 D, C, PER = 16, 20, 5  # feature dim, classes, classes per task
+BASE = ("class_lowrank", "class_gauss", "class_cvae")
 
 
 def clusters(seed=0, n=40, noise_seed=None):
@@ -136,11 +137,11 @@ def test_sleep_fixes_the_head_bias_across_tasks():
 
 def test_cvae_variant_runs_and_reports_its_elbo():
     x, y = clusters()
-    sp = phase(variants=SLEEP_VARIANTS)
+    sp = phase(variants=BASE)
     out0 = sp.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
     out1 = sp.sleep(*task(x, y, 1), trained_head(x, y, 1), PER, 2 * PER)
     for out in (out0, out1):
-        assert set(out) == set(SLEEP_VARIANTS) | {"cvae_elbo"}
+        assert set(out) == set(BASE) | {"cvae_elbo"}
     mem = sp.memory_bytes()
     assert mem["class_gauss"] == 2 * PER * D * 2 * 4
     assert mem["class_cvae"] > mem["class_gauss"]
@@ -148,9 +149,9 @@ def test_cvae_variant_runs_and_reports_its_elbo():
 
 def test_state_dict_round_trip_resumes_identically():
     x, y = clusters()
-    a = phase(variants=SLEEP_VARIANTS)
+    a = phase(variants=BASE)
     a.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
-    b = phase(variants=SLEEP_VARIANTS, seed=123)
+    b = phase(variants=BASE, seed=123)
     b.load_state_dict(a.state_dict())
     h1 = trained_head(x, y, 1)
     # the CVAE also draws from the global torch RNG, which the harness checkpoint restores itself
@@ -158,7 +159,7 @@ def test_state_dict_round_trip_resumes_identically():
     a.sleep(*task(x, y, 1), h1, PER, 2 * PER)
     torch.manual_seed(7)
     b.sleep(*task(x, y, 1), h1, PER, 2 * PER)
-    for v in SLEEP_VARIANTS:
+    for v in BASE:
         torch.testing.assert_close(a.heads[v].weight, b.heads[v].weight)
 
 
@@ -166,3 +167,58 @@ def test_checkpoint_with_other_variants_is_refused():
     a = phase(variants=("class_gauss",))
     with pytest.raises(ValueError, match="variants"):
         phase(variants=("class_lowrank",)).load_state_dict(a.state_dict())
+
+
+# ── drift compensation and oracles ───────────────────────────────────────────
+
+def test_sdc_follows_a_uniform_drift_of_the_backbone():
+    """Every feature moves by the same vector after task 0: SDC moves the stored task-0 means with it."""
+    x, y = clusters()
+    shift = torch.full((D,), 3.0)
+    sp = phase(variants=("class_lowrank", "class_lowrank_sdc"), steps=0)
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    out = sp.sleep(x1 + shift, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    assert out["sdc_shift"] == pytest.approx(shift.norm().item(), rel=1e-4)
+    for c in range(PER):
+        torch.testing.assert_close(sp.lowrank_sdc.store[c][0], x0[y0 == c].mean(0) + shift, rtol=0, atol=1e-4)
+        torch.testing.assert_close(sp.lowrank.store[c][0], x0[y0 == c].mean(0), rtol=0, atol=1e-4)  # unchanged
+
+
+def test_sdc_without_old_features_is_reported_as_skipped():
+    x, y = clusters()
+    sp = phase(variants=("class_lowrank_sdc",), steps=0)
+    sp.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
+    assert sp.sleep(*task(x, y, 1), trained_head(x, y, 1), PER, 2 * PER)["sdc_shift"] == -1.0
+
+
+def test_oracle_variants_replay_real_features():
+    x, y = clusters()
+    sp = phase(variants=("oracle_stale", "oracle_current"), steps=5)
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER, current=(x0, y0))
+    x1, y1 = task(x, y, 1)
+    cur = (torch.cat([x0 + 1.0, x1]), torch.cat([y0, y1]))
+    sp._current = None
+    sp.sleep(x1, y1, trained_head(x, y, 1), PER, 2 * PER, current=cur)
+    xs, ys = sp.replay("oracle_stale")
+    assert torch.equal(torch.sort(ys).values, torch.sort(torch.cat([y0, y1])).values)
+    assert len(xs) == len(x0) + len(x1)
+    assert sp.memory_bytes()["oracle_stale"] == (len(x0) + len(x1)) * D * 2
+    with pytest.raises(ValueError, match="oracle_current"):
+        sp.sleep(*task(x, y, 2), trained_head(x, y, 2), 2 * PER, 3 * PER)
+
+
+def test_sdc_state_round_trip():
+    x, y = clusters()
+    a = phase(variants=("class_lowrank_sdc", "oracle_stale"), steps=5)
+    x0, y0 = task(x, y, 0)
+    a.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    a.sleep(x1 + 1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    b = phase(variants=("class_lowrank_sdc", "oracle_stale"), seed=9)
+    b.load_state_dict(a.state_dict())
+    for c in range(2 * PER):
+        torch.testing.assert_close(b.lowrank_sdc.store[c][0], a.lowrank_sdc.store[c][0])
+        torch.testing.assert_close(b.stale[c], a.stale[c])
