@@ -286,3 +286,83 @@ def test_ldc_state_round_trip():
     for c in range(2 * PER):
         for ta, tb in zip(a.lowrank_ldc.store[c], b.lowrank_ldc.store[c]):
             torch.testing.assert_close(ta, tb)
+
+
+LDC_ALL = ("class_lowrank_ldc", "class_lowrank_ldc_scale", "class_lowrank_ldc_strong", "class_lowrank_ldc_strong_scale")
+
+
+def test_ldc_scale_follows_a_global_rescale_and_keeps_the_class_shape():
+    """Features scale by 0.5 and shift: the _scale mean follows the map, its covariance is the old one times 0.25."""
+    x, y = clusters()
+    shift = torch.full((D,), 2.0)
+    sp = phase(variants=("class_lowrank_ldc_scale",), rank=D, steps=0, ldc_ridge=1e-8)
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    cov_before = {c: sp.ldc["class_lowrank_ldc_scale"].covariance(c).clone() for c in range(PER)}
+    x1, y1 = task(x, y, 1)
+    out = sp.sleep(0.5 * x1 + shift, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    assert out["ldc_scale"] == pytest.approx(0.25, rel=1e-4)
+    st = sp.ldc["class_lowrank_ldc_scale"]
+    for c in range(PER):
+        torch.testing.assert_close(st.store[c][0], 0.5 * x0[y0 == c].mean(0) + shift, rtol=0, atol=1e-3)
+        torch.testing.assert_close(st.covariance(c), 0.25 * cov_before[c], rtol=1e-4, atol=1e-5)
+
+
+def test_ldc_scale_does_not_squash_old_classes_into_the_new_task_subspace():
+    """The new task's features collapse onto a few directions (its classes forming clusters): the map pushes the old
+    covariances into them, the _scale variant only scales them."""
+    x, y = clusters()
+    g = torch.Generator().manual_seed(4)
+    proj = torch.linalg.qr(torch.randn(D, 3, generator=g))[0]
+    proj = proj @ proj.T * 3.0                                   # rank 3, keeps the total variance in the same range
+    sp = phase(variants=("class_lowrank_ldc", "class_lowrank_ldc_scale"), rank=D, steps=0, ldc_ridge=1e-3)
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    shape = lambda cov: cov / cov.diagonal().sum()  # noqa: E731
+    before = {c: shape(sp.ldc["class_lowrank_ldc_scale"].covariance(c)).clone() for c in range(PER)}
+    x1, y1 = task(x, y, 1)
+    sp.sleep(x1 @ proj, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    for c in range(PER):
+        mapped = torch.linalg.matrix_rank(sp.ldc["class_lowrank_ldc"].covariance(c), rtol=1e-3)
+        assert mapped <= 4, mapped                                # squashed onto the new task's directions
+        torch.testing.assert_close(shape(sp.ldc["class_lowrank_ldc_scale"].covariance(c)), before[c],
+                                   rtol=1e-4, atol=1e-6)
+
+
+def test_strong_ridge_stays_closer_to_the_identity():
+    g = torch.Generator().manual_seed(0)
+    x = torch.randn(300, D, generator=g)
+    a_true, b_true = random_affine()
+    y = x @ a_true + b_true + 0.5 * torch.randn(300, D, generator=g)
+    eye = torch.eye(D)
+    weak, _ = fit_drift_map(x, y, ridge=0.1)
+    strong, _ = fit_drift_map(x, y, ridge=10.0)
+    assert (strong - eye).norm() < (weak - eye).norm()
+
+
+def test_all_ldc_variants_run_report_and_round_trip():
+    x, y = clusters()
+    a = phase(variants=LDC_ALL, steps=5)
+    x0, y0 = task(x, y, 0)
+    a.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    out = a.sleep(x1 * 1.1 + 1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    assert set(LDC_ALL) | {"ldc_fit", "ldc_fit_strong", "ldc_scale"} <= set(out)
+    assert set(a.memory_bytes()) == set(LDC_ALL)
+    b = phase(variants=LDC_ALL, seed=9)
+    b.load_state_dict(a.state_dict())
+    for v in LDC_ALL:
+        for c in range(2 * PER):
+            for ta, tb in zip(a.ldc[v].store[c], b.ldc[v].store[c]):
+                torch.testing.assert_close(ta, tb)
+
+
+def test_checkpoint_from_before_the_ldc_variants_still_loads():
+    x, y = clusters()
+    a = phase(variants=("class_lowrank_ldc",), steps=5)
+    a.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
+    state = a.state_dict()
+    state["lowrank_ldc"] = state.pop("ldc")["class_lowrank_ldc"]   # the old layout
+    b = phase(variants=("class_lowrank_ldc",), seed=9)
+    b.load_state_dict(state)
+    torch.testing.assert_close(b.lowrank_ldc.store[0][0], a.lowrank_ldc.store[0][0])

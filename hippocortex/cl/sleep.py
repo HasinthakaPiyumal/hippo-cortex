@@ -36,6 +36,15 @@ all of them on the same backbone):
                  stay unchanged), and each stored trace is pushed through it: the mean moves and the
                  covariance becomes A^T C A, re-factored into rank + residual diagonal. SDC only moves the
                  means; this also rotates and rescales the class shapes.
+                 The map is fitted on the new task's images, whose before -> after change is mostly the new
+                 classes forming clusters, not drift; pushing old covariances through it again and again
+                 shrinks them (seen on the full CIFAR run). Hence three more variants:
+  class_lowrank_ldc_scale   the mean goes through the map, the covariance keeps its shape and is only
+                 scaled by s^2 = total variance of the task's features after / before (a global change of
+                 feature scale, as from task 0 to 1, is still followed).
+  class_lowrank_ldc_strong  as class_lowrank_ldc with a stronger ridge toward the identity
+                 (ldc_strong_ridge), so only the dominant directions of the drift are taken from the map.
+  class_lowrank_ldc_strong_scale  both.
 
 Diagnostic upper bounds (they keep features, so they are not HippoCortex):
   oracle_stale   the real features of every class as they were when the class was learned.
@@ -64,9 +73,16 @@ from torch import Tensor
 
 from hippocortex.models.swr_generator import SWRGenerator
 
-SLEEP_VARIANTS = ("class_lowrank", "class_gauss", "class_cvae", "class_lowrank_sdc", "class_lowrank_ldc",
+# linear drift compensation variants: (which ridge, how the covariance moves)
+LDC_VARIANTS = {
+    "class_lowrank_ldc": ("base", "map"),
+    "class_lowrank_ldc_scale": ("base", "scale"),
+    "class_lowrank_ldc_strong": ("strong", "map"),
+    "class_lowrank_ldc_strong_scale": ("strong", "scale"),
+}
+SLEEP_VARIANTS = ("class_lowrank", "class_gauss", "class_cvae", "class_lowrank_sdc", *LDC_VARIANTS,
                   "oracle_stale", "oracle_current")
-DRIFT_VARIANTS = ("class_lowrank_sdc", "class_lowrank_ldc")  # need the task's features before it was trained
+DRIFT_VARIANTS = ("class_lowrank_sdc", *LDC_VARIANTS)  # need the task's features before it was trained
 
 
 def fit_drift_map(old: Tensor, new: Tensor, ridge: float) -> tuple[Tensor, Tensor]:
@@ -141,6 +157,11 @@ class LowRankStats:
         a, b = a.to(mu), b.to(mu)
         cov = a.T @ self.covariance(c) @ a
         self._set(c, mu @ a + b, (cov + cov.T) / 2)
+
+    def move(self, c: int, mu: Tensor, cov_scale: float) -> None:
+        """Set class c's mean to mu and scale its covariance by cov_scale (its shape is kept)."""
+        _, u, lam, resid = self.store[c]
+        self.store[c] = (mu.to(u), u, lam * cov_scale, resid * cov_scale)
 
     def _set(self, c: int, mu: Tensor, cov: Tensor) -> None:
         evals, evecs = torch.linalg.eigh(cov)  # ascending
@@ -245,6 +266,7 @@ class SleepPhase:
         cvae_beta: float = 1e-3,
         sdc_scale: float = 0.25,
         ldc_ridge: float = 0.1,
+        ldc_strong_ridge: float = 1.0,
         seed: int = 0,
         device: str | torch.device = "cpu",
     ) -> None:
@@ -263,8 +285,8 @@ class SleepPhase:
         self.lowrank = LowRankStats(rank)
         self.lowrank_sdc = LowRankStats(rank)
         self.sdc_scale = sdc_scale
-        self.lowrank_ldc = LowRankStats(rank)
-        self.ldc_ridge = ldc_ridge
+        self.ldc = {v: LowRankStats(rank) for v in LDC_VARIANTS if v in self.variants}
+        self.ldc_ridges = {"base": ldc_ridge, "strong": ldc_strong_ridge}
         self.stale: dict[int, Tensor] = {}  # oracle_stale: real features at learning time
         self._current: tuple[Tensor, Tensor] | None = None  # oracle_current, set per sleep
         self.cvae = (ClassCVAE(feature_dim, n_classes, cvae_latent_dim, cvae_lr, cvae_epochs,
@@ -289,8 +311,9 @@ class SleepPhase:
             current:   (features, labels) of every class seen so far through the current backbone;
                        needed by oracle_current.
         Returns:
-            Final sleep CE per variant, plus "cvae_elbo", "sdc_shift" (mean drift norm) and "ldc_fit"
-            (residual of the fitted map / residual of the identity, < 1 when the map explains drift).
+            Final sleep CE per variant, plus "cvae_elbo", "sdc_shift" (mean drift norm), "ldc_fit" /
+            "ldc_fit_strong" (residual of the fitted map / residual of the identity, < 1 when the map
+            explains the change) and "ldc_scale" (the covariance scale of the _scale variants).
         """
         feats = feats.detach().float().to(self.device)
         labels = labels.detach().long().to(self.device)
@@ -309,8 +332,8 @@ class SleepPhase:
         out: dict[str, float] = {}
         if "class_lowrank_sdc" in self.variants and old:
             out["sdc_shift"] = self.compensate(old_feats, feats) if old_feats is not None else -1.0
-        if "class_lowrank_ldc" in self.variants and old:
-            out["ldc_fit"] = self.compensate_linear(old_feats, feats) if old_feats is not None else -1.0
+        if self.ldc and old:
+            out.update(self.compensate_linear(old_feats, feats) if old_feats is not None else {"ldc_fit": -1.0})
         if "oracle_current" in self.variants:
             if current is None:
                 raise ValueError("oracle_current needs the current features of every seen class")
@@ -327,8 +350,8 @@ class SleepPhase:
                 self.lowrank.update(c, feats[m])
             if "class_lowrank_sdc" in self.variants:
                 self.lowrank_sdc.update(c, feats[m])
-            if "class_lowrank_ldc" in self.variants:
-                self.lowrank_ldc.update(c, feats[m])
+            for st in self.ldc.values():
+                st.update(c, feats[m])
             if "oracle_stale" in self.variants:
                 self.stale[c] = feats[m].clone()
         self.seen = sorted(set(old) | set(new))
@@ -359,18 +382,38 @@ class SleepPhase:
         return sum(norms) / max(len(norms), 1)
 
     @torch.no_grad()
-    def compensate_linear(self, old_feats: Tensor, new_feats: Tensor) -> float:
-        """Linear drift compensation of the class_lowrank_ldc traces; returns the relative fit residual."""
+    def compensate_linear(self, old_feats: Tensor, new_feats: Tensor) -> dict[str, float]:
+        """Linear drift compensation of every class_lowrank_ldc* trace; returns the fit diagnostics."""
         old_feats = old_feats.detach().float().to(self.device)
         new_feats = new_feats.detach().float().to(self.device)
         if old_feats.shape != new_feats.shape:
             raise ValueError(f"old_feats {tuple(old_feats.shape)} and feats {tuple(new_feats.shape)} must match")
-        a, b = fit_drift_map(old_feats, new_feats, self.ldc_ridge)
-        for c in self.seen:
-            self.lowrank_ldc.transform(c, a, b)
-        err = (new_feats - (old_feats @ a + b)).pow(2).sum()
+        out: dict[str, float] = {}
         base = (new_feats - old_feats).pow(2).sum().clamp_min(1e-12)
-        return (err / base).item()
+        maps = {}
+        for kind in sorted({LDC_VARIANTS[v][0] for v in self.ldc}):
+            a, b = fit_drift_map(old_feats, new_feats, self.ldc_ridges[kind])
+            maps[kind] = (a, b)
+            err = (new_feats - (old_feats @ a + b)).pow(2).sum()
+            out["ldc_fit" if kind == "base" else "ldc_fit_strong"] = (err / base).item()
+        if any(LDC_VARIANTS[v][1] == "scale" for v in self.ldc):
+            var = lambda x: (x - x.mean(0)).pow(2).sum()  # noqa: E731
+            scale = (var(new_feats) / var(old_feats).clamp_min(1e-12)).item()
+            out["ldc_scale"] = scale
+        for v, st in self.ldc.items():
+            kind, mode = LDC_VARIANTS[v]
+            a, b = maps[kind]
+            for c in self.seen:
+                if mode == "map":
+                    st.transform(c, a, b)
+                else:
+                    st.move(c, st.store[c][0] @ a + b, scale)
+        return out
+
+    @property
+    def lowrank_ldc(self) -> LowRankStats:
+        """The class_lowrank_ldc trace (the first LDC variant)."""
+        return self.ldc["class_lowrank_ldc"]
 
     def replay(self, variant: str) -> tuple[Tensor, Tensor]:
         """Generated features and labels for every class seen so far."""
@@ -386,8 +429,8 @@ class SleepPhase:
                 xs.append(self.lowrank.sample(c, n, self.g))
             elif variant == "class_lowrank_sdc":
                 xs.append(self.lowrank_sdc.sample(c, n, self.g))
-            elif variant == "class_lowrank_ldc":
-                xs.append(self.lowrank_ldc.sample(c, n, self.g))
+            elif variant in self.ldc:
+                xs.append(self.ldc[variant].sample(c, n, self.g))
             elif variant == "class_gauss":
                 xs.append(self.diag.sample(c, n, self.g))
             else:
@@ -424,8 +467,8 @@ class SleepPhase:
             out["class_cvae"] = self.diag.memory_bytes() + 4 * self.cvae.n_params()
         if "class_lowrank_sdc" in self.variants:
             out["class_lowrank_sdc"] = self.lowrank_sdc.memory_bytes()
-        if "class_lowrank_ldc" in self.variants:
-            out["class_lowrank_ldc"] = self.lowrank_ldc.memory_bytes()
+        for v, st in self.ldc.items():
+            out[v] = st.memory_bytes()
         if "oracle_stale" in self.variants:
             out["oracle_stale"] = sum(x.numel() * 2 for x in self.stale.values())  # as float16 features
         return out
@@ -437,7 +480,7 @@ class SleepPhase:
             "diag": self.diag.state_dict(),
             "lowrank": self.lowrank.state_dict(),
             "lowrank_sdc": self.lowrank_sdc.state_dict(),
-            "lowrank_ldc": self.lowrank_ldc.state_dict(),
+            "ldc": {v: st.state_dict() for v, st in self.ldc.items()},
             "stale": {c: x.cpu() for c, x in self.stale.items()},
             "cvae": self.cvae.state_dict() if self.cvae is not None else None,
             "seen": list(self.seen),
@@ -453,8 +496,11 @@ class SleepPhase:
         if "lowrank_sdc" in state:
             self.lowrank_sdc.load_state_dict(state["lowrank_sdc"], self.device)
             self.stale = {int(c): x.to(self.device) for c, x in state["stale"].items()}
-        if "lowrank_ldc" in state:
-            self.lowrank_ldc.load_state_dict(state["lowrank_ldc"], self.device)
+        if "ldc" in state:
+            for v, st in self.ldc.items():
+                st.load_state_dict(state["ldc"][v], self.device)
+        elif "lowrank_ldc" in state and "class_lowrank_ldc" in self.ldc:  # checkpoints from before the variants
+            self.ldc["class_lowrank_ldc"].load_state_dict(state["lowrank_ldc"], self.device)
         if self.cvae is not None:
             self.cvae.load_state_dict(state["cvae"])
         self.seen = list(state["seen"])
