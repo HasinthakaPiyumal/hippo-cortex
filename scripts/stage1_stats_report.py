@@ -831,8 +831,9 @@ def paired_ttest(
     std_d = statistics.stdev(diffs)
     df = n - 1
 
-    if std_d == 0.0:
-        if mean_d == 0.0:
+    # Guard against IEEE 754 cancellation (e.g. 0.8 - 0.7 vs 0.6 - 0.5 -> std ~ 6e-17)
+    if math.isclose(std_d, 0.0, abs_tol=1e-14):
+        if math.isclose(mean_d, 0.0, abs_tol=1e-14):
             return PairedTestResult(
                 metric=metric,
                 method_a=method_a,
