@@ -30,10 +30,17 @@ spec.loader.exec_module(_mod)
 parse_log = _mod.parse_log
 extract_final_metrics_from_log = _mod.extract_final_metrics_from_log
 fetch_wandb_run = _mod.fetch_wandb_run
+fetch_hippocortex_run = _mod.fetch_hippocortex_run
 compute_bwt = _mod.compute_bwt
+aggregate_seeds = _mod.aggregate_seeds
+class_accs_to_matrix = _mod.class_accs_to_matrix
+mean_matrix = _mod.mean_matrix
+plot_matrix_heatmaps = _mod.plot_matrix_heatmaps
+best_ldc_label = _mod.best_ldc_label
 write_csv = _mod.write_csv
 write_main_table = _mod.write_main_table
 plot_acc_curves = _mod.plot_acc_curves
+HIPPOCORTEX_TRAINING_LABEL = _mod.HIPPOCORTEX_TRAINING_LABEL
 
 _FIXTURE = Path(__file__).parent.parent / "fixtures" / "mamba_cl_fake_3task.log"
 
@@ -394,13 +401,9 @@ class TestWriteMainTable:
     def _rows(self):
         return [
             {"method": "inf_ssm", "AA": "28.42", "AIA": "55.35", "FM": "24.83",
-             "TIL": "70.99", "BWT": "-5.00",
-             "wandb_run": "hasinthakapiyumal-uok/inf-ssm-baseline/d591d88c21e6",
-             "eval_date": "2026-11-22"},
+             "BWT": "-5.00", "TIL": "70.99", "n_seeds": 1},
             {"method": "mamba_cl_shared_head", "AA": "51.52", "AIA": "59.43", "FM": "48.62",
-             "TIL": "94.94", "BWT": "",
-             "wandb_run": "hasinthakapiyumal-uok/mamba-cl-baseline/3388e092e0b1",
-             "eval_date": "2026-11-22"},
+             "BWT": "", "TIL": "94.94", "n_seeds": 1},
         ]
 
     def test_writes_csv_with_all_columns(self, tmp_path):
@@ -408,7 +411,7 @@ class TestWriteMainTable:
         with open(tmp_path / "main_table.csv", newline="") as f:
             reader = csv.DictReader(f)
             rows = list(reader)
-            for key in ("method", "AA", "AIA", "FM", "TIL", "BWT", "wandb_run", "eval_date"):
+            for key in ("method", "AA", "AIA", "FM", "BWT", "TIL", "n_seeds"):
                 assert key in reader.fieldnames
         assert len(rows) == 2
         assert rows[0]["AA"] == "28.42"
@@ -419,7 +422,7 @@ class TestWriteMainTable:
         assert "inf_ssm" in text
         assert "28.42" in text
         assert "mamba_cl_shared_head" in text
-        assert "d591d88c21e6" in text
+        assert "#seeds" in text
 
     def test_markdown_includes_protocol_footnote(self, tmp_path):
         write_main_table(self._rows(), tmp_path)
@@ -431,3 +434,160 @@ class TestWriteMainTable:
         write_main_table(self._rows(), nested)
         assert (nested / "main_table.csv").exists()
         assert (nested / "main_table.md").exists()
+
+
+# ---------------------------------------------------------------------------
+# fetch_hippocortex_run — one run -> training head + every sleep variant
+# ---------------------------------------------------------------------------
+class TestFetchHippocortexRun:
+    def _patch_api(self, run):
+        mock_api_instance = MagicMock()
+        mock_api_instance.run.return_value = run
+        return patch("wandb.Api", return_value=mock_api_instance)
+
+    def test_training_head_and_variants_discovered(self):
+        rows = [
+            {"task": 0, "AA": 0.90, "AIA": 0.90, "FM": 0.0, "TIL_AA": 0.95,
+             "sleep/class_lowrank/AA": 0.88, "sleep/class_lowrank/AIA": 0.88,
+             "sleep/class_lowrank/FM": 0.0, "sleep/class_lowrank/TIL": 0.93,
+             "sleep/class_lowrank_ldc/AA": 0.91, "sleep/class_lowrank_ldc/AIA": 0.91,
+             "sleep/class_lowrank_ldc/FM": 0.0, "sleep/class_lowrank_ldc/TIL": 0.94},
+            {"task": 1, "AA": 0.70, "AIA": 0.80, "FM": 0.20, "TIL_AA": 0.85,
+             "sleep/class_lowrank/AA": 0.80, "sleep/class_lowrank/AIA": 0.84,
+             "sleep/class_lowrank/FM": 0.05, "sleep/class_lowrank/TIL": 0.90,
+             "sleep/class_lowrank_ldc/AA": 0.85, "sleep/class_lowrank_ldc/AIA": 0.88,
+             "sleep/class_lowrank_ldc/FM": 0.02, "sleep/class_lowrank_ldc/TIL": 0.92},
+        ]
+        with self._patch_api(_make_wandb_run(rows)):
+            results = fetch_hippocortex_run("entity/hippocortex-stage1/abc")
+        assert set(results.keys()) == {HIPPOCORTEX_TRAINING_LABEL, "class_lowrank", "class_lowrank_ldc"}
+        assert results[HIPPOCORTEX_TRAINING_LABEL]["AA"] == pytest.approx(70.0)
+        assert results["class_lowrank"]["AA"] == pytest.approx(80.0)
+        assert results["class_lowrank_ldc"]["AA"] == pytest.approx(85.0)
+
+    def test_variant_list_not_hardcoded(self):
+        # A variant name never seen before this test is still discovered.
+        rows = [{"task": 0, "AA": 0.9, "sleep/some_new_variant/AA": 0.5}]
+        with self._patch_api(_make_wandb_run(rows)):
+            results = fetch_hippocortex_run("entity/hippocortex-stage1/abc")
+        assert "some_new_variant" in results
+
+    def test_bwt_from_sleep_class_acc_columns(self):
+        # Same hand-computed 3-task example as TestComputeBwt, under sleep/<v>/class_<i>_acc.
+        rows = [
+            {"task": 0, "AA": 0.90, "sleep/class_lowrank/AA": 0.90,
+             "sleep/class_lowrank/class_0_acc": 0.90},
+            {"task": 1, "AA": 0.825, "sleep/class_lowrank/AA": 0.825,
+             "sleep/class_lowrank/class_0_acc": 0.85, "sleep/class_lowrank/class_1_acc": 0.80},
+            {"task": 2, "AA": 0.8267, "sleep/class_lowrank/AA": 0.8267,
+             "sleep/class_lowrank/class_0_acc": 0.82, "sleep/class_lowrank/class_1_acc": 0.78,
+             "sleep/class_lowrank/class_2_acc": 0.88},
+        ]
+        with self._patch_api(_make_wandb_run(rows)):
+            results = fetch_hippocortex_run("entity/hippocortex-stage1/abc")
+        assert results["class_lowrank"]["BWT"] == pytest.approx(-5.0)
+
+    def test_training_head_matrix_independent_of_sleep(self):
+        rows = [
+            {"task": 0, "AA": 0.90, "test/class_0_acc": 0.90,
+             "sleep/class_lowrank/AA": 0.90, "sleep/class_lowrank/class_0_acc": 0.95},
+            {"task": 1, "AA": 0.80, "test/class_0_acc": 0.70, "test/class_1_acc": 0.90,
+             "sleep/class_lowrank/AA": 0.88,
+             "sleep/class_lowrank/class_0_acc": 0.93, "sleep/class_lowrank/class_1_acc": 0.90},
+        ]
+        with self._patch_api(_make_wandb_run(rows)):
+            results = fetch_hippocortex_run("entity/hippocortex-stage1/abc")
+        # training head: (0.70 - 0.90) = -0.20 -> -20.0 pp
+        assert results[HIPPOCORTEX_TRAINING_LABEL]["BWT"] == pytest.approx(-20.0)
+        # class_lowrank: (0.93 - 0.95) = -0.02 -> -2.0 pp
+        assert results["class_lowrank"]["BWT"] == pytest.approx(-2.0)
+
+    def test_empty_run_raises(self):
+        with self._patch_api(_make_wandb_run([])):
+            with pytest.raises(ValueError, match="No per-task rows"):
+                fetch_hippocortex_run("entity/hippocortex-stage1/abc")
+
+
+# ---------------------------------------------------------------------------
+# aggregate_seeds — mean ± std over seed runs
+# ---------------------------------------------------------------------------
+class TestAggregateSeeds:
+    def _result(self, aa, fm, records):
+        return {"AA": aa, "AIA": None, "FM": fm, "TIL": None, "BWT": None,
+                "n_tasks": len(records), "records": records, "matrix": {}}
+
+    def test_single_seed_plain_value(self):
+        agg = aggregate_seeds([self._result(80.0, 5.0, [(0, 80.0, 5.0)])])
+        assert agg["AA"] == "80.00"
+        assert agg["n_seeds"] == 1
+
+    def test_two_seeds_mean_and_std(self):
+        # mean = 80, population std = 2.0
+        agg = aggregate_seeds([
+            self._result(78.0, 5.0, [(0, 78.0, 5.0)]),
+            self._result(82.0, 5.0, [(0, 82.0, 5.0)]),
+        ])
+        assert agg["AA"] == "80.00 ± 2.00"
+        assert agg["n_seeds"] == 2
+
+    def test_records_averaged_per_task(self):
+        agg = aggregate_seeds([
+            self._result(80.0, 5.0, [(0, 90.0, 0.0), (1, 70.0, 10.0)]),
+            self._result(80.0, 5.0, [(0, 94.0, 0.0), (1, 74.0, 6.0)]),
+        ])
+        assert agg["records"] == [(0, pytest.approx(92.0), pytest.approx(0.0)),
+                                   (1, pytest.approx(72.0), pytest.approx(8.0))]
+
+    def test_aa_mean_is_raw_float(self):
+        agg = aggregate_seeds([
+            self._result(78.0, 5.0, [(0, 78.0, 5.0)]),
+            self._result(82.0, 5.0, [(0, 82.0, 5.0)]),
+        ])
+        assert agg["AA_mean"] == pytest.approx(80.0)
+
+    def test_missing_metric_is_blank(self):
+        agg = aggregate_seeds([self._result(80.0, 5.0, [(0, 80.0, 5.0)])])
+        assert agg["AIA"] == ""
+        assert agg["BWT"] == ""
+
+
+# ---------------------------------------------------------------------------
+# Accuracy-matrix heatmap helpers
+# ---------------------------------------------------------------------------
+class TestMatrixHelpers:
+    def test_class_accs_to_matrix_scales_fractions(self):
+        M = class_accs_to_matrix({0: {0: 0.9}, 1: {0: 0.8, 1: 0.7}}, n_tasks=2)
+        assert M[0, 0] == pytest.approx(90.0)
+        assert M[1, 0] == pytest.approx(80.0)
+        assert M[1, 1] == pytest.approx(70.0)
+
+    def test_class_accs_to_matrix_unset_entries_are_nan(self):
+        import math
+        M = class_accs_to_matrix({0: {0: 0.9}}, n_tasks=2)
+        assert math.isnan(M[0, 1])
+        assert math.isnan(M[1, 0])
+
+    def test_mean_matrix_averages_elementwise(self):
+        m1 = class_accs_to_matrix({0: {0: 0.8}}, n_tasks=1)
+        m2 = class_accs_to_matrix({0: {0: 1.0}}, n_tasks=1)
+        mean = mean_matrix([m1, m2])
+        assert mean[0, 0] == pytest.approx(90.0)
+
+    def test_plot_matrix_heatmaps_creates_png(self, tmp_path):
+        m1 = class_accs_to_matrix({0: {0: 0.9}, 1: {0: 0.8, 1: 0.7}}, n_tasks=2)
+        m2 = class_accs_to_matrix({0: {0: 0.9}, 1: {0: 0.85, 1: 0.8}}, n_tasks=2)
+        plot_path = tmp_path / "heatmap.png"
+        plot_matrix_heatmaps(m1, "Mamba-CL", m2, "class_lowrank_ldc", plot_path)
+        assert plot_path.exists() and plot_path.stat().st_size > 0
+
+    def test_best_ldc_label_picks_highest_aa(self):
+        aggregates = {
+            "class_lowrank_ldc": {"AA_mean": 80.0},
+            "class_lowrank_ldc_strong": {"AA_mean": 85.0},
+            "class_lowrank": {"AA_mean": 90.0},  # not an ldc variant — excluded
+        }
+        assert best_ldc_label(aggregates) == "class_lowrank_ldc_strong"
+
+    def test_best_ldc_label_none_when_no_ldc_variant(self):
+        aggregates = {"class_lowrank": {"AA_mean": 90.0}}
+        assert best_ldc_label(aggregates) is None
