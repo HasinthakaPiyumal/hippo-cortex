@@ -45,6 +45,11 @@ all of them on the same backbone):
   class_lowrank_ldc_strong  as class_lowrank_ldc with a stronger ridge toward the identity
                  (ldc_strong_ridge), so only the dominant directions of the drift are taken from the map.
   class_lowrank_ldc_strong_scale  both.
+  class_lowrank_ldc_mean    ablation: only the mean goes through the map, the covariance is kept as
+                 stored (as SDC, but with the fitted map instead of the kernel-weighted shift). Against
+                 class_lowrank_ldc it isolates what moving the covariance adds.
+  class_lowrank_ldc_weak    as class_lowrank_ldc with a weaker ridge (ldc_weak_ridge, default 0.01), so
+                 the map follows the measured drift more closely.
 
 Diagnostic upper bounds (they keep features, so they are not HippoCortex):
   oracle_stale   the real features of every class as they were when the class was learned.
@@ -79,6 +84,8 @@ LDC_VARIANTS = {
     "class_lowrank_ldc_scale": ("base", "scale"),
     "class_lowrank_ldc_strong": ("strong", "map"),
     "class_lowrank_ldc_strong_scale": ("strong", "scale"),
+    "class_lowrank_ldc_mean": ("base", "mean"),
+    "class_lowrank_ldc_weak": ("weak", "map"),
 }
 SLEEP_VARIANTS = ("class_lowrank", "class_gauss", "class_cvae", "class_lowrank_sdc", *LDC_VARIANTS,
                   "oracle_stale", "oracle_current")
@@ -267,6 +274,7 @@ class SleepPhase:
         sdc_scale: float = 0.25,
         ldc_ridge: float = 0.1,
         ldc_strong_ridge: float = 1.0,
+        ldc_weak_ridge: float = 0.01,
         seed: int = 0,
         device: str | torch.device = "cpu",
     ) -> None:
@@ -286,7 +294,7 @@ class SleepPhase:
         self.lowrank_sdc = LowRankStats(rank)
         self.sdc_scale = sdc_scale
         self.ldc = {v: LowRankStats(rank) for v in LDC_VARIANTS if v in self.variants}
-        self.ldc_ridges = {"base": ldc_ridge, "strong": ldc_strong_ridge}
+        self.ldc_ridges = {"base": ldc_ridge, "strong": ldc_strong_ridge, "weak": ldc_weak_ridge}
         self.stale: dict[int, Tensor] = {}  # oracle_stale: real features at learning time
         self._current: tuple[Tensor, Tensor] | None = None  # oracle_current, set per sleep
         self.cvae = (ClassCVAE(feature_dim, n_classes, cvae_latent_dim, cvae_lr, cvae_epochs,
@@ -312,8 +320,8 @@ class SleepPhase:
                        needed by oracle_current.
         Returns:
             Final sleep CE per variant, plus "cvae_elbo", "sdc_shift" (mean drift norm), "ldc_fit" /
-            "ldc_fit_strong" (residual of the fitted map / residual of the identity, < 1 when the map
-            explains the change) and "ldc_scale" (the covariance scale of the _scale variants).
+            "ldc_fit_strong" / "ldc_fit_weak" (residual of the fitted map / residual of the identity,
+            < 1 when the map explains the change) and "ldc_scale" (the covariance scale of the _scale variants).
         """
         feats = feats.detach().float().to(self.device)
         labels = labels.detach().long().to(self.device)
@@ -395,7 +403,7 @@ class SleepPhase:
             a, b = fit_drift_map(old_feats, new_feats, self.ldc_ridges[kind])
             maps[kind] = (a, b)
             err = (new_feats - (old_feats @ a + b)).pow(2).sum()
-            out["ldc_fit" if kind == "base" else "ldc_fit_strong"] = (err / base).item()
+            out["ldc_fit" if kind == "base" else f"ldc_fit_{kind}"] = (err / base).item()
         if any(LDC_VARIANTS[v][1] == "scale" for v in self.ldc):
             var = lambda x: (x - x.mean(0)).pow(2).sum()  # noqa: E731
             scale = (var(new_feats) / var(old_feats).clamp_min(1e-12)).item()
@@ -406,6 +414,8 @@ class SleepPhase:
             for c in self.seen:
                 if mode == "map":
                     st.transform(c, a, b)
+                elif mode == "mean":
+                    st.move(c, st.store[c][0] @ a + b, 1.0)
                 else:
                     st.move(c, st.store[c][0] @ a + b, scale)
         return out

@@ -288,7 +288,43 @@ def test_ldc_state_round_trip():
             torch.testing.assert_close(ta, tb)
 
 
-LDC_ALL = ("class_lowrank_ldc", "class_lowrank_ldc_scale", "class_lowrank_ldc_strong", "class_lowrank_ldc_strong_scale")
+LDC_ALL = ("class_lowrank_ldc", "class_lowrank_ldc_scale", "class_lowrank_ldc_strong", "class_lowrank_ldc_strong_scale",
+           "class_lowrank_ldc_mean", "class_lowrank_ldc_weak")
+
+
+def test_ldc_mean_moves_the_mean_through_the_map_and_keeps_the_covariance():
+    """The ablation: the mean follows the affine drift exactly as in class_lowrank_ldc, the covariance stays as stored."""
+    x, y = clusters()
+    a, b = random_affine()
+    sp = phase(variants=("class_lowrank_ldc", "class_lowrank_ldc_mean"), rank=D, steps=0, ldc_ridge=1e-8)
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    st = sp.ldc["class_lowrank_ldc_mean"]
+    cov_before = {c: st.covariance(c).clone() for c in range(PER)}
+    x1, y1 = task(x, y, 1)
+    sp.sleep(x1 @ a + b, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    for c in range(PER):
+        torch.testing.assert_close(st.store[c][0], sp.lowrank_ldc.store[c][0], rtol=0, atol=1e-4)
+        torch.testing.assert_close(st.store[c][0], (x0[y0 == c] @ a + b).mean(0), rtol=0, atol=1e-3)
+        torch.testing.assert_close(st.covariance(c), cov_before[c])
+
+
+def test_ldc_weak_uses_its_own_ridge_and_fits_at_least_as_well():
+    """A noisy drift: the weak-ridge map is fitted with ldc_weak_ridge and leaves a residual no larger than the base map."""
+    x, y = clusters()
+    a, b = random_affine()
+    g = torch.Generator().manual_seed(5)
+    sp = phase(variants=("class_lowrank_ldc", "class_lowrank_ldc_weak"), steps=0, ldc_ridge=0.1, ldc_weak_ridge=0.01)
+    assert sp.ldc_ridges["weak"] == 0.01
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    new = x1 @ a + b + 0.3 * torch.randn(x1.shape, generator=g)
+    out = sp.sleep(new, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    assert 0 <= out["ldc_fit_weak"] <= out["ldc_fit"] + 1e-6
+    a_weak, b_weak = fit_drift_map(x1, new, ridge=0.01)
+    torch.testing.assert_close(sp.ldc["class_lowrank_ldc_weak"].store[0][0], x0[y0 == 0].mean(0) @ a_weak + b_weak,
+                               rtol=0, atol=1e-3)
 
 
 def test_ldc_scale_follows_a_global_rescale_and_keeps_the_class_shape():
@@ -347,7 +383,7 @@ def test_all_ldc_variants_run_report_and_round_trip():
     a.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
     x1, y1 = task(x, y, 1)
     out = a.sleep(x1 * 1.1 + 1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
-    assert set(LDC_ALL) | {"ldc_fit", "ldc_fit_strong", "ldc_scale"} <= set(out)
+    assert set(LDC_ALL) | {"ldc_fit", "ldc_fit_strong", "ldc_fit_weak", "ldc_scale"} <= set(out)
     assert set(a.memory_bytes()) == set(LDC_ALL)
     b = phase(variants=LDC_ALL, seed=9)
     b.load_state_dict(a.state_dict())

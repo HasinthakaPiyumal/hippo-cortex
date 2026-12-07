@@ -104,7 +104,8 @@ def get_args():
                    help='memory traces, each with its own head copy: class_lowrank (main), class_gauss, class_cvae, '
                         'class_lowrank_sdc / class_lowrank_ldc (drift compensated: mean shift / linear map), '
                         'class_lowrank_ldc_scale / _strong / _strong_scale (LDC with the covariance only scaled '
-                        '/ a stronger ridge / both); '
+                        '/ a stronger ridge / both), class_lowrank_ldc_mean (ablation: only the mean through the '
+                        'map), class_lowrank_ldc_weak (weaker ridge); '
                         'diagnostics: oracle_stale, oracle_current')
     p.add_argument('--sleep_sdc_scale', type=float, default=0.25,
                    help='class_lowrank_sdc: kernel bandwidth as a fraction of the median squared distance to a class mean')
@@ -112,6 +113,8 @@ def get_args():
                    help='class_lowrank_ldc: ridge toward the identity map, relative to the mean feature variance')
     p.add_argument('--sleep_ldc_strong_ridge', type=float, default=1.0,
                    help='class_lowrank_ldc_strong*: the stronger ridge toward the identity map')
+    p.add_argument('--sleep_ldc_weak_ridge', type=float, default=0.01,
+                   help='class_lowrank_ldc_weak: the weaker ridge toward the identity map')
     p.add_argument('--sleep_rank', type=int, default=16, help='class_lowrank: principal directions kept per class')
     p.add_argument('--sleep_samples', type=int, default=200, help='generated features per seen class at each sleep')
     p.add_argument('--sleep_steps', type=int, default=200, help='Adam steps on the head per sleep')
@@ -562,7 +565,8 @@ def build_sleep(args, model: nn.Module):
                       rank=args.sleep_rank, samples_per_class=args.sleep_samples, steps=args.sleep_steps, lr=args.sleep_lr,
                       cvae_epochs=args.sleep_cvae_epochs, sdc_scale=args.sleep_sdc_scale,
                       ldc_ridge=getattr(args, 'sleep_ldc_ridge', 0.1),
-                      ldc_strong_ridge=getattr(args, 'sleep_ldc_strong_ridge', 1.0), seed=args.seed, device=DEVICE)
+                      ldc_strong_ridge=getattr(args, 'sleep_ldc_strong_ridge', 1.0),
+                      ldc_weak_ridge=getattr(args, 'sleep_ldc_weak_ridge', 0.01), seed=args.seed, device=DEVICE)
 
 
 def task_features(R: Run, model: nn.Module, train_dataset, t: int) -> tuple[Tensor, Tensor]:
