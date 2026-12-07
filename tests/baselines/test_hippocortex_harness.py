@@ -162,7 +162,7 @@ def test_feature_passes_leave_the_global_rng_alone():
 def test_sdc_and_oracles_through_the_harness():
     R = make_run()
     R.args.sleep_variants = ["class_lowrank_sdc", "class_lowrank_ldc", "class_lowrank_ldc_strong_scale",
-                              "oracle_stale", "oracle_current"]
+                              "class_lowrank_ldc_mean", "class_lowrank_ldc_weak", "oracle_stale", "oracle_current"]
     R.sleep_accum = {v: {} for v in R.args.sleep_variants}
     model = tiny_model()
     R.sleep = train_eval.build_sleep(R.args, model)
@@ -180,6 +180,8 @@ def test_sdc_and_oracles_through_the_harness():
     assert (R.sleep.lowrank_sdc.store[0][0] - stale_mean).norm() > 1e-4
     assert (R.sleep.lowrank_ldc.store[0][0] - stale_mean).norm() > 1e-4  # LDC moved them too
     assert (R.sleep.ldc["class_lowrank_ldc_strong_scale"].store[0][0] - stale_mean).norm() > 1e-4
+    for v in ("class_lowrank_ldc_mean", "class_lowrank_ldc_weak"):
+        assert (R.sleep.ldc[v].store[0][0] - stale_mean).norm() > 1e-4, v
     for variant, res in train_eval.sleep_evaluate(R, model, _loader(test), 1).items():
         assert 0 <= res["mean_class_acc"] <= 1, variant
 
@@ -188,4 +190,4 @@ def test_run_tag_and_max_tasks(monkeypatch):
     monkeypatch.setattr(sys, "argv", ["train_eval.py", "-d", "cifar100", "-t", "10", "--optim", "mamba_cl",
                                       "--cl_method", "hippocortex", "--run_tag", "diag", "--max_tasks", "3"])
     args = train_eval.get_args()
-    assert args.sleep_ldc_ridge == 0.1 and args.sleep_ldc_strong_ridge == 1.0 and args.max_tasks == 3 and train_eval.run_name(args).endswith("_seed_0_diag")
+    assert args.sleep_ldc_ridge == 0.1 and args.sleep_ldc_strong_ridge == 1.0 and args.sleep_ldc_weak_ridge == 0.01 and args.max_tasks == 3 and train_eval.run_name(args).endswith("_seed_0_diag")
