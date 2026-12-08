@@ -50,6 +50,13 @@ all of them on the same backbone):
                  class_lowrank_ldc it isolates what moving the covariance adds.
   class_lowrank_ldc_weak    as class_lowrank_ldc with a weaker ridge (ldc_weak_ridge, default 0.01), so
                  the map follows the measured drift more closely.
+  class_lowrank_ldc_resid   the drift is modelled as x_new = x_old A + b + e: the covariance becomes
+                 A^T C A + S_e, where S_e is the covariance of the map's residuals e on the task's images
+                 (the part of the drift the affine map does not explain). A^T C A alone drops that variance,
+                 which is why the drift-mapped traces end up too narrow. S_e is direction dependent, unlike
+                 the single factor of _scale. No extra memory: S_e is computed from the sleep's features.
+  class_lowrank_ldc_resid_half  as _resid with S_e / 2 (S_e also contains the new classes forming
+                 clusters, which old classes do not share).
 
 Synaptic downscaling (after the synaptic homeostasis hypothesis of sleep, Tononi & Cirelli 2014: waking
 potentiates the synapses that were just used, sleep scales them back so no group dominates). The
@@ -97,7 +104,10 @@ LDC_VARIANTS = {
     "class_lowrank_ldc_strong_scale": ("strong", "scale"),
     "class_lowrank_ldc_mean": ("base", "mean"),
     "class_lowrank_ldc_weak": ("weak", "map"),
+    "class_lowrank_ldc_resid": ("base", "resid"),
+    "class_lowrank_ldc_resid_half": ("base", "resid_half"),
 }
+RESID_WEIGHTS = {"resid": 1.0, "resid_half": 0.5}
 SLEEP_VARIANTS = ("class_lowrank", "class_gauss", "class_cvae", "class_lowrank_sdc", *LDC_VARIANTS,
                   "oracle_stale", "oracle_current")
 # synaptic downscaling variants: variant -> (the variant whose trace it replays, how the rows are rescaled)
@@ -203,11 +213,14 @@ class LowRankStats:
         _, u, lam, resid = self.store[c]
         return (u * lam) @ u.T + torch.diag(resid)
 
-    def transform(self, c: int, a: Tensor, b: Tensor) -> None:
-        """Push class c's trace through x -> x A + b: mean -> mu A + b, covariance -> A^T C A (re-factored)."""
+    def transform(self, c: int, a: Tensor, b: Tensor, extra_cov: Tensor | None = None) -> None:
+        """Push class c's trace through x -> x A + b: mean -> mu A + b, covariance -> A^T C A (+ extra_cov),
+        re-factored into rank + residual diagonal."""
         mu = self.store[c][0]
         a, b = a.to(mu), b.to(mu)
         cov = a.T @ self.covariance(c) @ a
+        if extra_cov is not None:
+            cov = cov + extra_cov.to(cov)
         self._set(c, mu @ a + b, (cov + cov.T) / 2)
 
     def move(self, c: int, mu: Tensor, cov_scale: float) -> None:
@@ -368,7 +381,8 @@ class SleepPhase:
             Final sleep CE per variant (before downscaling), "<variant>_norm_ratio" for the downscaling
             variants (mean new / old row norm before rescaling), plus "cvae_elbo", "sdc_shift" (mean drift norm), "ldc_fit" /
             "ldc_fit_strong" / "ldc_fit_weak" (residual of the fitted map / residual of the identity,
-            < 1 when the map explains the change) and "ldc_scale" (the covariance scale of the _scale variants).
+            < 1 when the map explains the change), "ldc_resid_ratio" (trace of the residual covariance S_e /
+            mean trace of the old class traces before the move) and "ldc_scale" (the covariance scale of the _scale variants).
         """
         feats = feats.detach().float().to(self.device)
         labels = labels.detach().long().to(self.device)
@@ -453,6 +467,16 @@ class SleepPhase:
             maps[kind] = (a, b)
             err = (new_feats - (old_feats @ a + b)).pow(2).sum()
             out["ldc_fit" if kind == "base" else f"ldc_fit_{kind}"] = (err / base).item()
+        resid_cov = None
+        if any(LDC_VARIANTS[v][1] in RESID_WEIGHTS for v in self.ldc):
+            a, b = maps["base"]
+            e = new_feats - (old_feats @ a + b)
+            e = e - e.mean(0)
+            resid_cov = e.T @ e / max(len(e) - 1, 1)
+            # how wide the unexplained drift is against the mean old class trace (trace ratio)
+            st = next(self.ldc[v] for v in self.ldc if LDC_VARIANTS[v][1] in RESID_WEIGHTS)
+            old_tr = torch.stack([st.store[c][2].sum() + st.store[c][3].sum() for c in self.seen]).mean()  # tr(C)
+            out["ldc_resid_ratio"] = (resid_cov.diagonal().sum() / old_tr.clamp_min(1e-12)).item()
         if any(LDC_VARIANTS[v][1] == "scale" for v in self.ldc):
             var = lambda x: (x - x.mean(0)).pow(2).sum()  # noqa: E731
             scale = (var(new_feats) / var(old_feats).clamp_min(1e-12)).item()
@@ -463,6 +487,8 @@ class SleepPhase:
             for c in self.seen:
                 if mode == "map":
                     st.transform(c, a, b)
+                elif mode in RESID_WEIGHTS:
+                    st.transform(c, a, b, RESID_WEIGHTS[mode] * resid_cov)
                 elif mode == "mean":
                     st.move(c, st.store[c][0] @ a + b, 1.0)
                 else:
