@@ -51,6 +51,18 @@ all of them on the same backbone):
   class_lowrank_ldc_weak    as class_lowrank_ldc with a weaker ridge (ldc_weak_ridge, default 0.01), so
                  the map follows the measured drift more closely.
 
+Bias-correction baselines (no memory trace and no training; they answer "would a simple bias fix do?"):
+  wa       Weight Aligning (Zhao et al., CVPR 2020) as a post-hoc fix of the training head: rows 0..hi-1 are
+           copied from it, then the new task's rows and biases are scaled by
+           gamma = mean ||old row|| / mean ||new row||, old = every class of the earlier tasks. Only the newest
+           task is aligned; the earlier tasks keep the training head's rows. The paper's FC has no bias;
+           scaling the bias with the row scales the new logits by gamma, as its corrected output
+           (o_old, gamma * o_new). Its weight clipping (non-negative FC weights during training) cannot be
+           applied post hoc and is left out. Stores nothing.
+  wa_seq   the same alignment applied to every task in order, each against the already aligned rows of the
+           tasks before it, recomputed from the training head at every sleep: the head WA gives when the
+           aligned head is carried from task to task. Needs only the task boundaries.
+
 Diagnostic upper bounds (they keep features, so they are not HippoCortex):
   oracle_stale   the real features of every class as they were when the class was learned.
   oracle_current the real features of every class seen so far, recomputed with the current backbone
@@ -87,8 +99,9 @@ LDC_VARIANTS = {
     "class_lowrank_ldc_mean": ("base", "mean"),
     "class_lowrank_ldc_weak": ("weak", "map"),
 }
+WA_VARIANTS = ("wa", "wa_seq")  # post-hoc weight aligning of the training head: no replay, no training
 SLEEP_VARIANTS = ("class_lowrank", "class_gauss", "class_cvae", "class_lowrank_sdc", *LDC_VARIANTS,
-                  "oracle_stale", "oracle_current")
+                  *WA_VARIANTS, "oracle_stale", "oracle_current")
 DRIFT_VARIANTS = ("class_lowrank_sdc", *LDC_VARIANTS)  # need the task's features before it was trained
 
 
@@ -301,6 +314,7 @@ class SleepPhase:
                                cvae_replay_per_class, cvae_beta, batch, self.device)
                      if "class_cvae" in self.variants else None)
         self.seen: list[int] = []
+        self.tasks: list[tuple[int, int]] = []  # (lo, hi) of every task slept on, in order (wa_seq)
 
     # ------------------------------------------------------------------ sleep
 
@@ -321,7 +335,9 @@ class SleepPhase:
         Returns:
             Final sleep CE per variant, plus "cvae_elbo", "sdc_shift" (mean drift norm), "ldc_fit" /
             "ldc_fit_strong" / "ldc_fit_weak" (residual of the fitted map / residual of the identity,
-            < 1 when the map explains the change) and "ldc_scale" (the covariance scale of the _scale variants).
+            < 1 when the map explains the change), "ldc_scale" (the covariance scale of the _scale variants)
+            and "wa_gamma" / "wa_seq_gamma" (the newest task's alignment factor, 1.0 for task 0) in place of
+            a CE for the WA variants, which do not train.
         """
         feats = feats.detach().float().to(self.device)
         labels = labels.detach().long().to(self.device)
@@ -363,8 +379,12 @@ class SleepPhase:
             if "oracle_stale" in self.variants:
                 self.stale[c] = feats[m].clone()
         self.seen = sorted(set(old) | set(new))
+        self.tasks = [r for r in self.tasks if r[1] <= lo] + [(lo, hi)]
 
         for v, head in self.heads.items():
+            if v in WA_VARIANTS:
+                out[f"{v}_gamma"] = self._weight_align(v, head, src_head)
+                continue
             x, y = self.replay(v)
             out[v] = self._train_head(head, x, y, hi)
         self._current = None
@@ -448,6 +468,27 @@ class SleepPhase:
             ys.append(torch.full((n,), c, dtype=torch.long, device=self.device))
         return torch.cat(xs), torch.cat(ys)
 
+    @torch.no_grad()
+    def _weight_align(self, variant: str, head: nn.Linear, src_head: nn.Linear) -> float:
+        """
+        Weight Aligning of the training head (see the module docstring): copy its rows 0..hi-1, then scale
+        a task's rows and biases by gamma = mean old-row norm / mean new-row norm. "wa" aligns the newest
+        task only; "wa_seq" every task in order, each against the aligned rows before it.
+        Returns the newest task's gamma (1.0 when it has no old classes).
+        """
+        hi = self.tasks[-1][1]
+        head.weight[:hi] = src_head.weight[:hi].to(self.device)
+        head.bias[:hi] = src_head.bias[:hi].to(self.device)
+        gamma = 1.0
+        for lo, t_hi in (self.tasks if variant == "wa_seq" else self.tasks[-1:]):
+            gamma = 1.0
+            if lo > 0:
+                norms = head.weight[:t_hi].norm(dim=1)
+                gamma = (norms[:lo].mean() / norms[lo:t_hi].mean()).item()
+                head.weight[lo:t_hi] *= gamma
+                head.bias[lo:t_hi] *= gamma
+        return gamma
+
     def _train_head(self, head: nn.Linear, x: Tensor, y: Tensor, hi: int) -> float:
         """CE over logits[:, :hi]: only rows < hi get a gradient (Adam, no weight decay, so the rest stay)."""
         opt = torch.optim.Adam(head.parameters(), lr=self.lr)
@@ -481,6 +522,9 @@ class SleepPhase:
             out[v] = st.memory_bytes()
         if "oracle_stale" in self.variants:
             out["oracle_stale"] = sum(x.numel() * 2 for x in self.stale.values())  # as float16 features
+        for v in WA_VARIANTS:  # nothing stored (the task boundaries are bookkeeping, like the seen classes)
+            if v in self.variants:
+                out[v] = 0
         return out
 
     def state_dict(self) -> dict:
@@ -494,6 +538,7 @@ class SleepPhase:
             "stale": {c: x.cpu() for c, x in self.stale.items()},
             "cvae": self.cvae.state_dict() if self.cvae is not None else None,
             "seen": list(self.seen),
+            "tasks": [list(r) for r in self.tasks],
             "rng": self.g.get_state(),
         }
 
@@ -514,4 +559,5 @@ class SleepPhase:
         if self.cvae is not None:
             self.cvae.load_state_dict(state["cvae"])
         self.seen = list(state["seen"])
+        self.tasks = [tuple(r) for r in state.get("tasks", [])]  # absent in checkpoints from before wa_seq
         self.g.set_state(state["rng"])

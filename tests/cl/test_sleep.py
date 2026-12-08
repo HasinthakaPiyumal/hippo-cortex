@@ -402,3 +402,119 @@ def test_checkpoint_from_before_the_ldc_variants_still_loads():
     b = phase(variants=("class_lowrank_ldc",), seed=9)
     b.load_state_dict(state)
     torch.testing.assert_close(b.lowrank_ldc.store[0][0], a.lowrank_ldc.store[0][0])
+
+
+# ── weight aligning (bias-correction baselines) ──────────────────────────────
+
+WA = ("wa", "wa_seq")
+
+
+def loud_training_head(x, y, scales):
+    """Training head whose task-t rows (weights and biases) are the awake result scaled by scales[t]."""
+    head = nn.Linear(D, C)
+    for t, s in enumerate(scales):
+        h_t = trained_head(x, y, t, seed=t)
+        rows = slice(t * PER, (t + 1) * PER)
+        with torch.no_grad():
+            head.weight[rows] = h_t.weight[rows] * s
+            head.bias[rows] = h_t.bias[rows] * s
+    return head
+
+
+def sleep_through(sp, x, y, head, n_tasks):
+    outs = []
+    for t in range(n_tasks):
+        outs.append(sp.sleep(*task(x, y, t), head, t * PER, (t + 1) * PER))
+    return outs
+
+
+def mean_norm(w, t):
+    return w[t * PER:(t + 1) * PER].norm(dim=1).mean().item()
+
+
+def test_wa_gives_the_new_rows_the_mean_norm_of_the_old_ones():
+    x, y = clusters()
+    head = loud_training_head(x, y, [1.0, 3.0])
+    before = {k: v.clone() for k, v in head.state_dict().items()}
+    sp = phase(variants=WA)
+    out = sleep_through(sp, x, y, head, 2)[-1]
+
+    w = sp.heads["wa"].weight
+    assert mean_norm(w, 1) == pytest.approx(mean_norm(w, 0), rel=1e-5)
+    assert torch.equal(w[:PER], head.weight[:PER])                 # old rows: exactly the training head's
+    assert torch.equal(sp.heads["wa"].bias[:PER], head.bias[:PER])
+    gamma = mean_norm(head.weight, 0) / mean_norm(head.weight, 1)
+    assert out["wa_gamma"] == pytest.approx(gamma, rel=1e-5) and gamma < 0.5
+    torch.testing.assert_close(w[PER:2 * PER], head.weight[PER:2 * PER] * gamma)
+    torch.testing.assert_close(sp.heads["wa"].bias[PER:2 * PER], head.bias[PER:2 * PER] * gamma)
+    for k, v in head.state_dict().items():
+        assert torch.equal(v, before[k]), "WA changed the training head"
+
+
+def test_wa_leaves_task_0_unchanged():
+    x, y = clusters()
+    head = loud_training_head(x, y, [2.0])
+    sp = phase(variants=WA)
+    out = sleep_through(sp, x, y, head, 1)[0]
+    for v in WA:
+        assert out[f"{v}_gamma"] == 1.0
+        assert torch.equal(sp.heads[v].weight[:PER], head.weight[:PER])
+        assert torch.equal(sp.heads[v].bias[:PER], head.bias[:PER])
+
+
+def test_wa_aligns_the_newest_task_and_wa_seq_every_task():
+    """Tasks 1 and 2 louder (x2, x3). wa: task 2 against the raw tasks 0-1, task 1 stays loud.
+    wa_seq: every task in turn, so all three end with task 0's mean norm."""
+    x, y = clusters()
+    head = loud_training_head(x, y, [1.0, 2.0, 3.0])
+    sp = phase(variants=WA)
+    out = sleep_through(sp, x, y, head, 3)[-1]
+
+    wa, seq, raw = sp.heads["wa"].weight, sp.heads["wa_seq"].weight, head.weight
+    assert torch.equal(wa[:2 * PER], raw[:2 * PER])
+    assert mean_norm(wa, 2) == pytest.approx(raw[:2 * PER].norm(dim=1).mean().item(), rel=1e-5)
+    for t in (1, 2):
+        assert mean_norm(seq, t) == pytest.approx(mean_norm(raw, 0), rel=1e-5)
+    assert out["wa_seq_gamma"] == pytest.approx(mean_norm(raw, 0) / mean_norm(raw, 2), rel=1e-5)
+
+
+def test_wa_fixes_a_loud_new_task():
+    """One incremental step with the new task's rows 3x louder: aligning them restores class-IL accuracy."""
+    x, y = clusters(n=60)
+    xt_, yt_ = clusters(n=20, noise_seed=5)
+    head = loud_training_head(x, y, [1.0, 3.0])
+    sp = phase(variants=WA)
+    sleep_through(sp, x, y, head, 2)
+    plain = class_il_acc(head, xt_, yt_, 2 * PER)
+    for v in WA:
+        aligned = class_il_acc(lambda f: sp.logits(v, f), xt_, yt_, 2 * PER)
+        assert aligned > plain + 0.2, (v, plain, aligned)
+
+
+def test_wa_seq_fixes_tasks_that_grow_louder_one_after_another():
+    """Over four tasks, each louder than the last, aligning every task in turn fixes the head. (wa, which
+    aligns only the newest task against the still-loud older ones, helps little here and is not asserted.)"""
+    x, y = clusters(n=60)
+    xt_, yt_ = clusters(n=20, noise_seed=5)
+    head = loud_training_head(x, y, [1.0, 2.0, 3.0, 4.0])
+    sp = phase(variants=WA)
+    sleep_through(sp, x, y, head, C // PER)
+    plain = class_il_acc(head, xt_, yt_, C)
+    seq = class_il_acc(lambda f: sp.logits("wa_seq", f), xt_, yt_, C)
+    assert seq > plain + 0.15, (plain, seq)
+
+
+def test_wa_stores_nothing_and_wa_seq_resumes_with_its_task_boundaries():
+    x, y = clusters()
+    head = loud_training_head(x, y, [1.0, 2.0, 3.0])
+    a = phase(variants=WA)
+    sleep_through(a, x, y, head, 2)
+    assert a.memory_bytes() == {"wa": 0, "wa_seq": 0}
+
+    b = phase(variants=WA, seed=123)
+    b.load_state_dict(a.state_dict())
+    assert b.tasks == [(0, PER), (PER, 2 * PER)]
+    for sp in (a, b):
+        sp.sleep(*task(x, y, 2), head, 2 * PER, 3 * PER)
+    for v in WA:
+        assert torch.equal(a.heads[v].weight, b.heads[v].weight), v
