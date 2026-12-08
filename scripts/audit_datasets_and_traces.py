@@ -37,6 +37,22 @@ class Labels:
         return index, self.targets[index]
 
 
+def saved_split(root, temp, seed):
+    directory = root or Path(temp)
+    if root and not cf.is_available(root):
+        directory = root / "cifar100"
+    name = "task_split.json" if seed == 42 else f"task_split_seed{seed}.json"
+    path = directory / name
+    groups = cf.get_task_classes(seed, 20, "random")
+    if root is None:
+        cf._write_task_split(directory, groups, seed)
+    if not path.exists():
+        return None
+    saved = json.loads(path.read_text(encoding="utf8"))
+    check(saved == {str(i): labels for i, labels in groups.items()}, f"stale split: {path}")
+    return name
+
+
 def cifar(root, seed):
     bases = []
     if root:
@@ -263,6 +279,7 @@ def main():
         "Scaling": scaling,
         "Generator": lambda: generator_audit(args.seed),
         "Fidelity": lambda: fidelity(args.seed),
+        "Saved CIFAR split": lambda: saved_split(root, temp, args.seed),
         "CIFAR": lambda: cifar(root, args.seed),
         "Mamba-CL": lambda: manifests(root),
         "ImageNet-R": lambda: imagenet(root, temp),
@@ -278,7 +295,9 @@ def main():
                 detail = str(value) if name != "Mamba-CL" else "200 classes, disjoint paths"
                 if name == "Scaling":
                     detail = f"10-250 classes, {value[0]['ppca']//10} bytes/class PPCA"
-                status = "PASS"
+                status = "PASS" if value is not None else "SKIP"
+                if value is None:
+                    detail = "No saved split for this seed"
             except Exception as error:
                 status, value = "FAIL", repr(error)
                 detail = value
