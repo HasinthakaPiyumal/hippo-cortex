@@ -51,6 +51,17 @@ all of them on the same backbone):
   class_lowrank_ldc_weak    as class_lowrank_ldc with a weaker ridge (ldc_weak_ridge, default 0.01), so
                  the map follows the measured drift more closely.
 
+Synaptic downscaling (after the synaptic homeostasis hypothesis of sleep, Tononi & Cirelli 2014: waking
+potentiates the synapses that were just used, sleep scales them back so no group dominates). The
+newest classes come out of each sleep with larger head rows than the old ones, so the head favours
+or, with drift-mapped traces that are too narrow, disfavours them. These variants replay the same
+trace as their base variant into their own head copy and then rescale the rows of the seen classes
+(weight and bias together, i.e. each class logit is multiplied by one factor):
+  class_lowrank_wa / class_lowrank_ldc_wa   weight aligning (Zhao et al., CVPR 2020): the newest
+                 task's rows are scaled by mean ||w_old|| / mean ||w_new||.
+  class_lowrank_ldc_shy     every seen class row is scaled to the mean row norm (per-class
+                 equalisation, the stronger form of the same idea).
+
 Diagnostic upper bounds (they keep features, so they are not HippoCortex):
   oracle_stale   the real features of every class as they were when the class was learned.
   oracle_current the real features of every class seen so far, recomputed with the current backbone
@@ -89,7 +100,41 @@ LDC_VARIANTS = {
 }
 SLEEP_VARIANTS = ("class_lowrank", "class_gauss", "class_cvae", "class_lowrank_sdc", *LDC_VARIANTS,
                   "oracle_stale", "oracle_current")
-DRIFT_VARIANTS = ("class_lowrank_sdc", *LDC_VARIANTS)  # need the task's features before it was trained
+# synaptic downscaling variants: variant -> (the variant whose trace it replays, how the rows are rescaled)
+NORM_VARIANTS = {
+    "class_lowrank_wa": ("class_lowrank", "wa"),
+    "class_lowrank_ldc_wa": ("class_lowrank_ldc", "wa"),
+    "class_lowrank_ldc_shy": ("class_lowrank_ldc", "shy"),
+}
+SLEEP_VARIANTS = (*SLEEP_VARIANTS[:-2], *NORM_VARIANTS, *SLEEP_VARIANTS[-2:])
+DRIFT_VARIANTS = ("class_lowrank_sdc", *LDC_VARIANTS, "class_lowrank_ldc_wa", "class_lowrank_ldc_shy")
+# (need the task's features before it was trained)
+
+
+def trace_of(variant: str) -> str:
+    """The variant whose memory trace `variant` replays (itself, except for the downscaling variants)."""
+    return NORM_VARIANTS[variant][0] if variant in NORM_VARIANTS else variant
+
+
+@torch.no_grad()
+def downscale(head: nn.Linear, old: list[int], new: list[int], mode: str) -> float:
+    """Rescale the seen class rows of `head` (weight and bias by the same factor per class).
+
+    mode "wa": the new rows by mean ||w_old|| / mean ||w_new||; "shy": every seen row to the mean norm.
+    Returns mean ||w_new|| / mean ||w_old|| before rescaling (> 1: the head favoured the new classes).
+    """
+    norms = head.weight.norm(dim=1)
+    ratio = (norms[new].mean() / norms[old].mean().clamp_min(1e-12)).item()
+    if mode == "wa":
+        rows, factor = new, 1.0 / max(ratio, 1e-12)
+    elif mode == "shy":
+        rows = old + new
+        factor = (norms[rows].mean() / norms[rows].clamp_min(1e-12))[:, None]
+    else:
+        raise ValueError(f"unknown downscaling mode {mode!r}")
+    head.weight[rows] *= factor
+    head.bias[rows] *= factor.squeeze(-1) if torch.is_tensor(factor) else factor
+    return ratio
 
 
 def fit_drift_map(old: Tensor, new: Tensor, ridge: float) -> tuple[Tensor, Tensor]:
@@ -284,6 +329,7 @@ class SleepPhase:
         if not variants:
             raise ValueError("at least one sleep variant is needed")
         self.variants = tuple(variants)
+        self.traces = {trace_of(v) for v in self.variants}  # traces to keep (a downscaling variant uses its base's)
         self.device = torch.device(device)
         self.feature_dim, self.n_classes = feature_dim, n_classes
         self.samples_per_class, self.steps, self.lr, self.batch = samples_per_class, steps, lr, batch
@@ -293,7 +339,7 @@ class SleepPhase:
         self.lowrank = LowRankStats(rank)
         self.lowrank_sdc = LowRankStats(rank)
         self.sdc_scale = sdc_scale
-        self.ldc = {v: LowRankStats(rank) for v in LDC_VARIANTS if v in self.variants}
+        self.ldc = {v: LowRankStats(rank) for v in LDC_VARIANTS if v in self.traces}
         self.ldc_ridges = {"base": ldc_ridge, "strong": ldc_strong_ridge, "weak": ldc_weak_ridge}
         self.stale: dict[int, Tensor] = {}  # oracle_stale: real features at learning time
         self._current: tuple[Tensor, Tensor] | None = None  # oracle_current, set per sleep
@@ -319,7 +365,8 @@ class SleepPhase:
             current:   (features, labels) of every class seen so far through the current backbone;
                        needed by oracle_current.
         Returns:
-            Final sleep CE per variant, plus "cvae_elbo", "sdc_shift" (mean drift norm), "ldc_fit" /
+            Final sleep CE per variant (before downscaling), "<variant>_norm_ratio" for the downscaling
+            variants (mean new / old row norm before rescaling), plus "cvae_elbo", "sdc_shift" (mean drift norm), "ldc_fit" /
             "ldc_fit_strong" / "ldc_fit_weak" (residual of the fitted map / residual of the identity,
             < 1 when the map explains the change) and "ldc_scale" (the covariance scale of the _scale variants).
         """
@@ -354,7 +401,7 @@ class SleepPhase:
         for c in new:
             m = labels == c
             self.diag.update(c, feats[m])
-            if "class_lowrank" in self.variants:
+            if "class_lowrank" in self.traces:
                 self.lowrank.update(c, feats[m])
             if "class_lowrank_sdc" in self.variants:
                 self.lowrank_sdc.update(c, feats[m])
@@ -365,8 +412,10 @@ class SleepPhase:
         self.seen = sorted(set(old) | set(new))
 
         for v, head in self.heads.items():
-            x, y = self.replay(v)
+            x, y = self.replay(trace_of(v))
             out[v] = self._train_head(head, x, y, hi)
+            if v in NORM_VARIANTS and old:
+                out[f"{v}_norm_ratio"] = downscale(head, old, new, NORM_VARIANTS[v][1])
         self._current = None
         return out
 
@@ -469,7 +518,7 @@ class SleepPhase:
     def memory_bytes(self) -> dict[str, int]:
         """Bytes of each variant's memory trace (the head itself is not counted)."""
         out = {}
-        if "class_lowrank" in self.variants:
+        if "class_lowrank" in self.traces:
             out["class_lowrank"] = self.lowrank.memory_bytes()
         if "class_gauss" in self.variants:
             out["class_gauss"] = self.diag.memory_bytes()
@@ -481,7 +530,10 @@ class SleepPhase:
             out[v] = st.memory_bytes()
         if "oracle_stale" in self.variants:
             out["oracle_stale"] = sum(x.numel() * 2 for x in self.stale.values())  # as float16 features
-        return out
+        for v in NORM_VARIANTS:
+            if v in self.variants:
+                out[v] = out[trace_of(v)]  # the same trace; only the head is extra
+        return {v: out[v] for v in self.variants if v in out}
 
     def state_dict(self) -> dict:
         return {

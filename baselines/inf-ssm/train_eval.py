@@ -105,7 +105,9 @@ def get_args():
                         'class_lowrank_sdc / class_lowrank_ldc (drift compensated: mean shift / linear map), '
                         'class_lowrank_ldc_scale / _strong / _strong_scale (LDC with the covariance only scaled '
                         '/ a stronger ridge / both), class_lowrank_ldc_mean (ablation: only the mean through the '
-                        'map), class_lowrank_ldc_weak (weaker ridge); '
+                        'map), class_lowrank_ldc_weak (weaker ridge); synaptic downscaling after sleep: '
+                        'class_lowrank_wa / class_lowrank_ldc_wa (weight aligning of the rows of the newest task), '
+                        'class_lowrank_ldc_shy (every seen row to the mean norm); '
                         'diagnostics: oracle_stale, oracle_current')
     p.add_argument('--sleep_sdc_scale', type=float, default=0.25,
                    help='class_lowrank_sdc: kernel bandwidth as a fraction of the median squared distance to a class mean')

@@ -162,7 +162,8 @@ def test_feature_passes_leave_the_global_rng_alone():
 def test_sdc_and_oracles_through_the_harness():
     R = make_run()
     R.args.sleep_variants = ["class_lowrank_sdc", "class_lowrank_ldc", "class_lowrank_ldc_strong_scale",
-                              "class_lowrank_ldc_mean", "class_lowrank_ldc_weak", "oracle_stale", "oracle_current"]
+                              "class_lowrank_ldc_mean", "class_lowrank_ldc_weak", "class_lowrank_ldc_wa",
+                              "class_lowrank_ldc_shy", "oracle_stale", "oracle_current"]
     R.sleep_accum = {v: {} for v in R.args.sleep_variants}
     model = tiny_model()
     R.sleep = train_eval.build_sleep(R.args, model)
@@ -182,8 +183,13 @@ def test_sdc_and_oracles_through_the_harness():
     assert (R.sleep.ldc["class_lowrank_ldc_strong_scale"].store[0][0] - stale_mean).norm() > 1e-4
     for v in ("class_lowrank_ldc_mean", "class_lowrank_ldc_weak"):
         assert (R.sleep.ldc[v].store[0][0] - stale_mean).norm() > 1e-4, v
-    for variant, res in train_eval.sleep_evaluate(R, model, _loader(test), 1).items():
-        assert 0 <= res["mean_class_acc"] <= 1, variant
+    norms = {v: R.sleep.heads[v].weight[:N_CLASSES].norm(dim=1) for v in ("class_lowrank_ldc_wa", "class_lowrank_ldc_shy")}
+    torch.testing.assert_close(norms["class_lowrank_ldc_shy"], norms["class_lowrank_ldc_shy"].mean().expand(N_CLASSES))
+    torch.testing.assert_close(norms["class_lowrank_ldc_wa"][PER:].mean(), norms["class_lowrank_ldc_wa"][:PER].mean())
+    res = train_eval.sleep_evaluate(R, model, _loader(test), 1)
+    assert set(res) == set(R.args.sleep_variants)
+    for variant, r in res.items():
+        assert 0 <= r["mean_class_acc"] <= 1, variant
 
 
 def test_run_tag_and_max_tasks(monkeypatch):
