@@ -42,3 +42,49 @@ image draws as ImageNet-R inf_ssm to the retained population. Task t covers
 - The ImageNet-R `mamba_cl` approximation uses a bicubic random resized crop
   to 224 and flip, then the same 256-to-224 evaluation geometry. Both use
   ImageNet normalization.
+
+
+## Replay storage
+
+StatsBuffer stores a mean and population variance per task (2d scalars).
+SWRGenerator learns a shared task-conditioned VAE. Count its parameters once
+and add the buffer for combined replay cost. LowRankStats instead fits one
+rank-16 PPCA trace per class, retaining class-specific centers and correlations.
+
+| Float32 payload per class | Values at d = 384, k = 16 |
+|---|---:|
+| Mean and residual diagonal | 768 |
+| Eigenvectors | 6,144 |
+| Eigenvalues | 16 |
+| Total | 6,928 |
+
+Thus 4(2d + dk + k) = 27,712 bytes (27.7 decimal KB) versus 100 raw features
+at 4 x 100 x 384 = 153,600 bytes, a 5.54-fold reduction in logical payload.
+The JSON scaling sweep assumes ten classes per task and 100 examples per class.
+`ppca_backing` includes storage retained by tensor views, which can exceed
+`ppca` substantially. Neither measure includes Python objects or optimizer state.
+
+## Reproduction and leakage checks
+
+Run with torch, torchvision, NumPy and timm installed from the repository root.
+
+```sh
+python scripts/audit_datasets_and_traces.py --synthetic --seed 42 --out-json audit.json --out-md audit.md
+python scripts/audit_datasets_and_traces.py --data-root data
+```
+
+The second command expects cifar100/cifar-100-python, imagenet-r and
+256_ObjectCategories under the data root. Synthetic mode uses label fixtures,
+temporary folder entries and the checked-in manifests. It does not decode images.
+
+- Record the revision, package versions, class seed, image seed and transform mode.
+- Verify complete class coverage, disjoint tasks and matching train/eval label maps.
+- Check path intersections and hash real files for duplicate content across splits.
+  The CLI checks membership, not duplicate content or image integrity.
+- Fit traces, generators and normalization estimates on training samples only.
+  Keep held-out aliases out of model selection. Save exact split indices.
+- Inspect JSON fidelity metrics on the balanced two-cluster fixture after 100 CVAE
+  updates. Mean L2 measures centroid displacement. Variance ratio divides summed
+  generated population variance by the source total. Targets are zero and one.
+  PASS requires finite metrics and positive variance. These moments alone cannot
+  establish preservation of separate clusters.
