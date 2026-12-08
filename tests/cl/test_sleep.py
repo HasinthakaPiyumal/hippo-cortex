@@ -7,7 +7,7 @@ import pytest
 import torch
 import torch.nn as nn
 
-from hippocortex.cl.sleep import SLEEP_VARIANTS, DiagStats, LowRankStats, SleepPhase, fit_drift_map
+from hippocortex.cl.sleep import NORM_VARIANTS, SLEEP_VARIANTS, DiagStats, LowRankStats, SleepPhase, downscale, fit_drift_map
 
 D, C, PER = 16, 20, 5  # feature dim, classes, classes per task
 BASE = ("class_lowrank", "class_gauss", "class_cvae")
@@ -289,7 +289,8 @@ def test_ldc_state_round_trip():
 
 
 LDC_ALL = ("class_lowrank_ldc", "class_lowrank_ldc_scale", "class_lowrank_ldc_strong", "class_lowrank_ldc_strong_scale",
-           "class_lowrank_ldc_mean", "class_lowrank_ldc_weak")
+           "class_lowrank_ldc_mean", "class_lowrank_ldc_weak", "class_lowrank_ldc_resid",
+           "class_lowrank_ldc_resid_half")
 
 
 def test_ldc_mean_moves_the_mean_through_the_map_and_keeps_the_covariance():
@@ -383,7 +384,7 @@ def test_all_ldc_variants_run_report_and_round_trip():
     a.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
     x1, y1 = task(x, y, 1)
     out = a.sleep(x1 * 1.1 + 1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
-    assert set(LDC_ALL) | {"ldc_fit", "ldc_fit_strong", "ldc_fit_weak", "ldc_scale"} <= set(out)
+    assert set(LDC_ALL) | {"ldc_fit", "ldc_fit_strong", "ldc_fit_weak", "ldc_scale", "ldc_resid_ratio"} <= set(out)
     assert set(a.memory_bytes()) == set(LDC_ALL)
     b = phase(variants=LDC_ALL, seed=9)
     b.load_state_dict(a.state_dict())
@@ -402,3 +403,149 @@ def test_checkpoint_from_before_the_ldc_variants_still_loads():
     b = phase(variants=("class_lowrank_ldc",), seed=9)
     b.load_state_dict(state)
     torch.testing.assert_close(b.lowrank_ldc.store[0][0], a.lowrank_ldc.store[0][0])
+
+
+# ── synaptic downscaling ─────────────────────────────────────────────────────
+
+def biased_head(seed=0):
+    """A head whose task-1 rows are 3x longer than the task-0 rows, with unequal norms inside each task."""
+    torch.manual_seed(seed)
+    head = nn.Linear(D, C)
+    with torch.no_grad():
+        head.weight[PER:2 * PER] *= 3
+        head.weight[0] *= 2
+    return head
+
+
+def test_downscale_wa_matches_the_new_rows_to_the_old_mean_norm_and_keeps_old_rows():
+    head = biased_head()
+    before = head.weight.detach().clone(), head.bias.detach().clone()
+    norms = before[0].norm(dim=1)
+    old, new = list(range(PER)), list(range(PER, 2 * PER))
+    ratio = downscale(head, old, new, "wa")
+    assert ratio == pytest.approx((norms[new].mean() / norms[old].mean()).item())
+    after = head.weight.norm(dim=1)
+    torch.testing.assert_close(after[new].mean(), norms[old].mean())
+    torch.testing.assert_close(head.weight[:PER], before[0][:PER])       # old rows untouched
+    torch.testing.assert_close(head.weight[2 * PER:], before[0][2 * PER:])  # unseen rows untouched
+    # each new class logit is multiplied by one factor (weight and bias together)
+    torch.testing.assert_close(head.bias[new], before[1][new] / ratio)
+
+
+def test_downscale_shy_equalises_every_seen_row_and_keeps_unseen_rows():
+    head = biased_head()
+    before = head.weight.detach().clone()
+    seen = list(range(2 * PER))
+    downscale(head, seen[:PER], seen[PER:], "shy")
+    after = head.weight.norm(dim=1)
+    torch.testing.assert_close(after[seen], before[seen].norm(dim=1).mean().expand(len(seen)))
+    torch.testing.assert_close(head.weight[2 * PER:], before[2 * PER:])
+    # the direction of every row is kept
+    torch.testing.assert_close(nn.functional.normalize(head.weight[seen], dim=1), nn.functional.normalize(before[seen], dim=1))
+
+
+def test_downscale_rejects_an_unknown_mode():
+    with pytest.raises(ValueError):
+        downscale(biased_head(), [0], [1], "nope")
+
+
+def test_downscaling_variants_replay_their_base_trace_and_rescale_after_training():
+    x, y = clusters()
+    variants = ("class_lowrank_ldc", *NORM_VARIANTS)
+    sp = phase(variants=variants)
+    out0 = sp.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
+    assert not any(k.endswith("_norm_ratio") for k in out0)  # nothing to align after the first task
+    x1, y1 = task(x, y, 1)
+    out = sp.sleep(x1 * 1.1 + 1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    for v in NORM_VARIANTS:
+        assert f"{v}_norm_ratio" in out and out[f"{v}_norm_ratio"] > 0
+    # the base traces are kept even though class_lowrank itself is not a variant
+    assert "class_lowrank" in sp.traces and set(sp.lowrank.store) == set(range(2 * PER))
+    assert set(sp.ldc) == {"class_lowrank_ldc"}
+    n = {v: sp.heads[v].weight[:2 * PER].norm(dim=1) for v in NORM_VARIANTS}
+    torch.testing.assert_close(n["class_lowrank_ldc_wa"][PER:].mean(), n["class_lowrank_ldc_wa"][:PER].mean())
+    torch.testing.assert_close(n["class_lowrank_wa"][PER:].mean(), n["class_lowrank_wa"][:PER].mean())
+    torch.testing.assert_close(n["class_lowrank_ldc_shy"], n["class_lowrank_ldc_shy"].mean().expand(2 * PER))
+    mem = sp.memory_bytes()
+    assert set(mem) == set(variants)
+    assert mem["class_lowrank_ldc_wa"] == mem["class_lowrank_ldc_shy"] == mem["class_lowrank_ldc"]
+    assert mem["class_lowrank_wa"] == sp.lowrank.memory_bytes()
+
+
+def test_downscaling_variants_still_separate_the_classes():
+    x, y = clusters()
+    xt, yt = clusters(noise_seed=5)
+    sp = phase(variants=("class_lowrank", "class_lowrank_wa", "class_lowrank_ldc_shy"))
+    for t in range(2):
+        xs, ys = task(x, y, t)
+        sp.sleep(xs, ys, trained_head(x, y, t), t * PER, (t + 1) * PER, old_feats=xs)
+    m = yt < 2 * PER
+    for v in sp.variants:
+        acc = (sp.logits(v, xt[m])[:, :2 * PER].argmax(1) == yt[m]).float().mean().item()
+        assert acc > 0.8, (v, acc)
+
+
+def test_downscaling_state_round_trip():
+    x, y = clusters()
+    variants = ("class_lowrank_ldc_wa", "class_lowrank_ldc_shy")
+    a = phase(variants=variants, steps=5)
+    a.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    a.sleep(x1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1 + 0.1)
+    b = phase(variants=variants, steps=5, seed=9)
+    b.load_state_dict(a.state_dict())
+    for v in variants:
+        torch.testing.assert_close(b.heads[v].weight, a.heads[v].weight)
+    torch.testing.assert_close(b.lowrank_ldc.store[0][0], a.lowrank_ldc.store[0][0])
+    x2, y2 = task(x, y, 2)
+    oa = a.sleep(x2, y2, trained_head(x, y, 2), 2 * PER, 3 * PER, old_feats=x2)
+    ob = b.sleep(x2, y2, trained_head(x, y, 2), 2 * PER, 3 * PER, old_feats=x2)
+    assert oa == pytest.approx(ob)
+
+
+# ── residual covariance of the drift map ─────────────────────────────────────
+
+def test_ldc_resid_adds_the_residual_covariance_of_the_map():
+    """A linear drift plus independent noise: the map explains the linear part; _resid adds the noise
+    covariance to A^T C A, _resid_half half of it, and the plain map adds nothing."""
+    x, y = clusters()
+    g = torch.Generator().manual_seed(1)
+    a_true = torch.eye(D) + 0.1 * torch.randn(D, D, generator=g)
+    variants = ("class_lowrank_ldc", "class_lowrank_ldc_resid", "class_lowrank_ldc_resid_half")
+    sp = phase(variants=variants, rank=D, steps=0, ldc_ridge=1e-8)
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    c_before = sp.lowrank_ldc.covariance(0).clone()
+    old_traces = torch.stack([sp.lowrank_ldc.covariance(c).diagonal().sum() for c in range(PER)])
+    x1, y1 = task(x, y, 1)
+    noise = 0.3 * torch.randn(x1.shape, generator=g)
+    new1 = x1 @ a_true + 1 + noise
+    out = sp.sleep(new1, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)
+    a, b = fit_drift_map(x1, new1, 1e-8)
+    e = new1 - (x1 @ a + b)
+    e = e - e.mean(0)
+    s_e = e.T @ e / (len(e) - 1)
+    base = a.T @ c_before @ a
+    tol = dict(atol=1e-3, rtol=1e-3)
+    torch.testing.assert_close(sp.ldc["class_lowrank_ldc"].covariance(0), base, **tol)
+    torch.testing.assert_close(sp.ldc["class_lowrank_ldc_resid"].covariance(0), base + s_e, **tol)
+    torch.testing.assert_close(sp.ldc["class_lowrank_ldc_resid_half"].covariance(0), base + s_e / 2, **tol)
+    # the means move the same way in all three
+    for v in variants[1:]:
+        torch.testing.assert_close(sp.ldc[v].store[0][0], sp.ldc["class_lowrank_ldc"].store[0][0])
+    # trace of S_e against the mean trace of the old classes before the move
+    expected = (s_e.diagonal().sum() / old_traces.mean()).item()
+    assert out["ldc_resid_ratio"] == pytest.approx(expected, rel=0.05)
+
+
+def test_ldc_resid_is_wider_than_the_plain_map_for_every_old_class():
+    x, y = clusters()
+    sp = phase(variants=("class_lowrank_ldc", "class_lowrank_ldc_resid"), steps=5)
+    for t in range(3):
+        xs, ys = task(x, y, t)
+        g = torch.Generator().manual_seed(t)
+        sp.sleep(xs * 0.8 + 0.2 * torch.randn(xs.shape, generator=g), ys, trained_head(x, y, t), t * PER, (t + 1) * PER,
+                 old_feats=xs)
+    for c in range(2 * PER):
+        tr = {v: sp.ldc[v].store[c][2].sum() + sp.ldc[v].store[c][3].sum() for v in sp.ldc}
+        assert tr["class_lowrank_ldc_resid"] > tr["class_lowrank_ldc"], c
