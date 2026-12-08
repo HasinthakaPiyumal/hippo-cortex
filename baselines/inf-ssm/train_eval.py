@@ -106,6 +106,8 @@ def get_args():
                         'class_lowrank_ldc_scale / _strong / _strong_scale (LDC with the covariance only scaled '
                         '/ a stronger ridge / both), class_lowrank_ldc_mean (ablation: only the mean through the '
                         'map), class_lowrank_ldc_weak (weaker ridge); '
+                        'bias-correction baselines without memory or training: wa (Weight Aligning of the newest '
+                        'task\'s rows), wa_seq (every task aligned in order); '
                         'diagnostics: oracle_stale, oracle_current')
     p.add_argument('--sleep_sdc_scale', type=float, default=0.25,
                    help='class_lowrank_sdc: kernel bandwidth as a fraction of the median squared distance to a class mean')

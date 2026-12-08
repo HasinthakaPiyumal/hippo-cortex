@@ -191,3 +191,30 @@ def test_run_tag_and_max_tasks(monkeypatch):
                                       "--cl_method", "hippocortex", "--run_tag", "diag", "--max_tasks", "3"])
     args = train_eval.get_args()
     assert args.sleep_ldc_ridge == 0.1 and args.sleep_ldc_strong_ridge == 1.0 and args.sleep_ldc_weak_ridge == 0.01 and args.max_tasks == 3 and train_eval.run_name(args).endswith("_seed_0_diag")
+
+
+def test_weight_aligning_runs_through_the_harness_and_is_logged(monkeypatch):
+    """--sleep_variants class_lowrank wa: no harness change needed; W&B gets sleep/wa/AA and sleep/wa_gamma."""
+    logged = []
+    monkeypatch.setitem(sys.modules, "wandb", argparse.Namespace(log=lambda d, *a, **k: logged.append(dict(d))))
+    R = make_run()
+    R.args.use_wandb = True
+    R.args.sleep_variants = ["class_lowrank", "wa"]
+    R.sleep_accum = {v: {} for v in R.args.sleep_variants}
+    model = tiny_model()
+    R.sleep = train_eval.build_sleep(R.args, model)
+    head = {k: v.clone() for k, v in model.head.state_dict().items()}
+    train, test = SeqImages(), SeqImages(seed=1)
+    for t in range(2):
+        run_task(R, model, t, train, test)
+        train_eval.write_results(R, t)
+
+    keys = {k for d in logged for k in d}
+    assert "sleep/wa_gamma" in keys and "sleep/wa/loss" not in keys     # WA reports gamma, not a CE
+    gammas = [d["sleep/wa_gamma"] for d in logged if "sleep/wa_gamma" in d]
+    assert gammas[0] == 1.0 and gammas[1] > 0                          # task 0: nothing to align
+    aa = [d["sleep/wa/AA"] for d in logged if "sleep/wa/AA" in d]
+    assert len(aa) == 2 and all(0 <= a <= 1 for a in aa)
+    assert R.sleep.memory_bytes()["wa"] == 0
+    for k, v in model.head.state_dict().items():
+        assert torch.equal(v, head[k]), "the sleep changed the training head"
