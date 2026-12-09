@@ -30,6 +30,7 @@ from utils.config import build_model, get_config
 from utils.dataset_builder import ImagePathDatasetClassManager, ImagePathDataset, define_dataset
 from utils.continual_manager import ClassIncrementalManager
 from utils import misc
+from utils import hippo_sleep
 
 import utils.mamba_block
 import utils.defocus_attention_network
@@ -48,11 +49,13 @@ class GlobalVarsManager:
     label_map_g2l: dict[int, tuple[int, int, int]]  # {original_label: (taskid, local_label, global_label)}
     run_dir: str | None  # <ckpt_dir>/<run_name>; None when checkpointing is off
     hub: Any  # utils.hf_sync.HubMirror or None
+    hs: Any  # utils.hippo_sleep.HippoSleep with --sleep / --latent_replay, else None
 
     def init_from_args(self, args, this_file=__file__):
         self.args = args
         self.run_dir = None
         self.hub = None
+        self.hs = None
         _dataset_class_manager = ImagePathDatasetClassManager(**{args.dataset: args.data_root})
         self.path_data_dict = {'train': _dataset_class_manager[args.dataset](train=True),
                                'eval': _dataset_class_manager[args.dataset](train=False)}
@@ -127,6 +130,9 @@ def get_args():
     parser.add_argument('--hf_squash', type=misc.str2bool, default=False, help='squash the HF repo history after each task so storage keeps one copy per file')
     parser.add_argument('--track_memory', action='store_true',
                         help='Track GPU/CPU memory per task and save summary JSON next to the log')
+    parser.add_argument('--wandb_project', type=str, default='mamba-cl-baseline')
+    parser.add_argument('--run_tag', type=str, default='', help='appended to the run name (a fresh run, not a resume of an older one)')
+    hippo_sleep.add_args(parser)
     args = parser.parse_args()
 
     if args.interp_mode == 'auto':
@@ -739,11 +745,48 @@ def refine_head(GVM: GlobalVarsManager, model: DefocusAttentionNetwork):
             print(f":: {inspect.stack()[0].function}: epoch [{epoch}/{num_epochs}]: {scalar_meter.format_outout(scalar_meter.update_epoch_average_value())}")
 
 
+def sleep_train_dataset(GVM: GlobalVarsManager, task_classes: list[int]):
+    """The task's train images with the eval transform and global labels, in a fixed order (the sleep's view of the task)."""
+    return define_dataset(GVM, task_classes, training=True, transform_type=GVM.args.transform_type, target_map_to_local=False,
+                          use_eval_transform=True, expand_times=1)
+
+
+def run_hippo_sleep(GVM: GlobalVarsManager, model: DefocusAttentionNetwork, taskid: int, task_classes: list[int], old_feats: Tensor | None) -> None:
+    _stimer = ttime()
+    _tp = GVM.param_dict[f'task_params_{taskid}']
+    model = set_model_mode(GVM, model, training=False)
+    out = GVM.hs.run(model, taskid, sleep_train_dataset(GVM, task_classes), _tp['head.weight'], _tp['head.bias'], old_feats=old_feats)
+    print(f"Task [{taskid + 1}/{GVM.cl_mngr.num_tasks}]:: sleep took {misc.format_duration(ttime() - _stimer)}; final replay CE "
+          + " ".join(f"{k}={v:.3f}" for k, v in out.items()), flush=True)
+    if GVM.args.use_wandb:
+        import wandb
+        wandb.log({'task': taskid, **{(f'sleep/{k}/loss' if k in GVM.hs.variants else f'sleep/{k}'): v for k, v in out.items()}})
+
+
+def evaluate_hippo_sleep(GVM: GlobalVarsManager, model: DefocusAttentionNetwork, taskid: int) -> None:
+    _etimer = ttime()
+    model = set_model_mode(GVM, model, training=False)
+    test_sets = [define_dataset(GVM, GVM.cl_mngr.get_classes(_j), training=False, transform_type=GVM.args.transform_type, target_map_to_local=False)
+                 for _j in range(taskid + 1)]
+    res = GVM.hs.evaluate(model, taskid, test_sets)
+    _plain = float(GVM.acc_mat_dict['AccClassIncList'][taskid])
+    print(f":: ** sleep eval took {misc.format_duration(ttime() - _etimer)}; plain Mamba-CL AA {_plain:>6.2%} **")
+    for _v, _r in res.items():
+        print(f":: ** sleep {_v:<22}: [ AA {_r['AA']:>6.2%} | AIA {_r['AIA']:>6.2%} | FM {_r['FM']:>6.2%} | TIL {_r['TIL']:>6.2%} ] "
+              + " ".join(f"T{_i + 1}={_a:.2%}" for _i, _a in enumerate(_r['acc_matrix'][taskid])), flush=True)
+    if GVM.args.use_wandb:
+        import wandb
+        wandb.log({'task': taskid, 'class_inc_avg_inc_acc': float(np.mean(GVM.acc_mat_dict['AccClassIncList'][:taskid + 1])),
+                   **{f'sleep/{_v}/{_k}': _r[_k] for _v, _r in res.items() for _k in ('AA', 'AIA', 'FM', 'TIL')},
+                   **{f'sleep/{_v}/class_{_i}_acc': _a for _v, _r in res.items() for _i, _a in enumerate(_r['acc_matrix'][taskid])}})
+
+
 CKPT_TASK, CKPT_EPOCH, RESULTS, WANDB_ID = 'task_end.pt', 'epoch.pt', 'results.json', 'wandb_id.txt'
 
 
 def run_name(args: argparse.Namespace) -> str:
-    return f"mamba_cl_{args.model}_{args.dataset}_t{args.num_tasks}_e{args.epochs}_seed_{args.seed}"
+    name = f"mamba_cl_{args.model}_{args.dataset}_t{args.num_tasks}_e{args.epochs}_seed_{args.seed}" + hippo_sleep.run_suffix(args)
+    return name + (f"_{args.run_tag}" if getattr(args, 'run_tag', '') else "")
 
 
 def build_vim_model(GVM: GlobalVarsManager) -> nn.Module:
@@ -853,9 +896,13 @@ def write_results(GVM: GlobalVarsManager, taskid: int) -> None:
         'avg_acc_per_task': [float(_a) for _a in GVM.acc_mat_dict['AccClassIncList'][:_nt]],
         'forgetting_per_task': [float(misc.calc_forgetting(_mat[:_t + 1], _t)) for _t in range(_nt)],
         'acc_matrix': _mat[:_nt, :_nt].tolist(),
+        'avg_inc_acc': float(np.mean(GVM.acc_mat_dict['AccClassIncList'][:_nt])),
         'elapsed_hours': (ttime() - GVM.cache_dict['exp_start_time']) / 3600,
         'args': vars(GVM.args),
     }
+    if GVM.hs is not None:
+        results['sleep'] = {v: GVM.hs.summary(v, taskid) for v in GVM.hs.variants}
+        results['sleep_memory_bytes'] = GVM.hs.memory_bytes()
     with open(os.path.join(GVM.run_dir, RESULTS), 'w') as f:
         json.dump(results, f, indent=2, default=str)
 
@@ -876,6 +923,7 @@ def save_task_checkpoint(GVM: GlobalVarsManager, model: DefocusAttentionNetwork,
                  'acc_mat_dict': GVM.acc_mat_dict,
                  'cache_dict': {_k: _v for _k, _v in GVM.cache_dict.items() if _k not in _skip},
                  'null_space': null_space,
+                 'hippo_sleep': GVM.hs.state_dict() if GVM.hs is not None else None,
                  'elapsed': ttime() - GVM.cache_dict['exp_start_time'],
                  'rng': rng_state()}, os.path.join(GVM.run_dir, CKPT_TASK))
     write_results(GVM, taskid)
@@ -912,6 +960,9 @@ def setup_checkpointing(GVM: GlobalVarsManager, model: DefocusAttentionNetwork) 
         GVM.cache_dict.update(ckpt['cache_dict'])
         GVM.cache_dict['exp_start_time'] = ttime() - ckpt['elapsed']
         set_rng_state(ckpt['rng'])
+        if GVM.hs is not None:
+            assert ckpt.get('hippo_sleep') is not None, "checkpoint has no sleep state (was it written without --sleep / --latent_replay?)"
+            GVM.hs.load_state_dict(ckpt['hippo_sleep'])
         if args.use_null_space and tasks_done < GVM.cl_mngr.num_tasks:
             _params = dict(model.named_parameters())
             GVM.cache_dict['null_param_id_dict'] = {id(_params[n]): {'name': n, 'shape': list(_params[n].shape)} for n in ckpt['null_space']['param_names']}
@@ -936,7 +987,7 @@ def init_wandb(GVM: GlobalVarsManager) -> None:
             run_id = f.read().strip()
     else:
         run_id = uuid.uuid4().hex[:12]  # wandb.util.generate_id is gone in newer wandb releases
-    wandb.init(project="mamba-cl-baseline", name=run_name(GVM.args), config=vars(GVM.args), id=run_id, resume='allow')
+    wandb.init(project=GVM.args.wandb_project, name=run_name(GVM.args), config=vars(GVM.args), id=run_id, resume='allow')
     if _id_path and not os.path.exists(_id_path):
         with open(_id_path, 'w') as f:
             f.write(run_id)
@@ -955,6 +1006,10 @@ if __name__ == "__main__":
     model = build_pretrained_model(GVM)
     if args.data_parallel:
         print(f":: data_parallel: train/eval batches split across {torch.cuda.device_count()} GPU(s)")
+    if args.sleep or args.latent_replay:
+        GVM.hs = hippo_sleep.HippoSleep(args, model, n_classes=len(GVM.cl_mngr.all_classes), classes_per_task=GVM.cl_mngr.num_classes_per_task,
+                                        num_tasks=GVM.cl_mngr.num_tasks, device='cuda', wrap=lambda m: forward_module(GVM, m))
+        print(f":: hippocortex sleep: variants {list(GVM.hs.variants)}" + (f", latent traces at block {args.latent_split}" if args.latent_replay else ""))
     tasks_done = setup_checkpointing(GVM, model)
     if tasks_done == GVM.cl_mngr.num_tasks:
         print(f":: all {tasks_done} tasks already done; results in {GVM.run_dir}/{RESULTS}")
@@ -985,10 +1040,20 @@ if __name__ == "__main__":
             continue
         if _mem_tracker is not None:
             _mem_tracker.task_start(taskid)
+        old_feats = None
+        if GVM.hs is not None and GVM.hs.needs_old_feats and taskid > 0:
+            model = set_model_mode(GVM, model, training=False)  # on the GPU, also right after a resume
+            # the model is the end-of-previous-task one here, also after a mid-task resume (the epoch state loads in train_one_task)
+            old_feats, _ = GVM.hs.features(model, sleep_train_dataset(GVM, current_task_classes))
         model = train_one_task(GVM, taskid, current_task_classes, model)
+        if GVM.hs is not None:
+            run_hippo_sleep(GVM, model, taskid, current_task_classes, old_feats)
+            del old_feats
 
         evaluate_tasks_sofar(GVM, taskid, model)
         task_ending_info(GVM)
+        if GVM.hs is not None:
+            evaluate_hippo_sleep(GVM, model, taskid)
         save_task_checkpoint(GVM, model, taskid)
         if _mem_tracker is not None:
             _mem_tracker.task_end(taskid)
