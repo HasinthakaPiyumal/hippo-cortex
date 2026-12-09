@@ -82,3 +82,17 @@ Change the `--seed` argument to use different seeds (e.g., 2025, 2026).
   `A` and `B` readers see the real step size.
 - `--grad_ckpt True` recomputes each block in backward if a batch does not fit.
 
+
+## HippoCortex sleep on this protocol (HippoCortex addition)
+
+`--sleep True` and / or `--latent_replay True` add HippoCortex's sleep phase after every task
+(`utils/hippo_sleep.py`). The awake phase, heads and global random state are untouched, so the run's own
+AA / FM stay plain Mamba-CL and every sleep variant is evaluated next to it on the same test images
+(`results.json` key `sleep`, W&B `sleep/<variant>/{AA,AIA,FM,TIL}`).
+
+- `--sleep_variants`: the feature sleep heads of `hippocortex/cl/sleep.py` (all but `oracle_current`). The source
+  rows of each sleep are the task's own separate head, placed at its global rows.
+- `--latent_variants`: latent replay into copies of blocks `--latent_split`.. + the head
+  (`hippocortex/cl/latent_replay.py`): `latent_proto` (exemplar-free per-position traces), `latent_proto_head`
+  (head only, the control), `latent_exemplar` (stored float16 latents, a reference).
+- Sleep runs get their own run name (`_sleep_k16`, `_latent_b<split>`); `--run_tag` and `--wandb_project` are also new.
