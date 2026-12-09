@@ -2,6 +2,7 @@
 import argparse
 import ast
 from collections import Counter
+from io import BytesIO
 import json
 from pathlib import Path
 import runpy
@@ -235,6 +236,25 @@ def generator_audit(seed):
     return dict(mse=mse.item(), kl=kl.item())
 
 
+def checkpoint(seed):
+    with torch.random.fork_rng(devices=[]), torch.no_grad():
+        torch.manual_seed(seed)
+        model = SWRGenerator(8, latent_dim=4, n_tasks=2).eval()
+        stream = BytesIO()
+        torch.save(model.state_dict(), stream)
+        stream.seek(0)
+        restored = SWRGenerator(8, latent_dim=4, n_tasks=2).eval()
+        restored.load_state_dict(torch.load(stream, map_location="cpu", weights_only=True))
+        stats = (torch.arange(8).float(), torch.ones(8))
+        for task in range(2):
+            torch.manual_seed(seed)
+            expected = model.sample(task, 16, stats)
+            torch.manual_seed(seed)
+            actual = restored.sample(task, 16, stats)
+            check(torch.equal(actual, expected), f"checkpoint mismatch for task {task}")
+    return "Identical seeded samples for both tasks"
+
+
 def fidelity(seed):
     torch.manual_seed(seed)
     clusters = [torch.randn(128, 24)*.4 + offset for offset in (-2, 2)]
@@ -283,6 +303,7 @@ def main():
         "StatsBuffer": buffer_audit,
         "Scaling": scaling,
         "Generator": lambda: generator_audit(args.seed),
+        "CVAE checkpoint": lambda: checkpoint(args.seed),
         "Fidelity": lambda: fidelity(args.seed),
         "Saved CIFAR split": lambda: saved_split(root, temp, args.seed),
         "CIFAR": lambda: cifar(root, args.seed),
