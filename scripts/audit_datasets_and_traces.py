@@ -96,7 +96,8 @@ def manifests(root):
         counts[split] = Counter()
         for row in rows:
             folder, name = row.split("/")
-            check(folder.startswith("n") and folder[1:].isdigit() and bool(name), row)
+            check(len(folder) == 9 and folder.startswith("n") and folder[1:].isdigit(), row)
+            check(name not in ("", ".", "..") and "\\" not in name and name == name.strip(), row)
             counts[split][folder] += 1
     check(paths["train"].isdisjoint(paths["val"]), "image leakage")
     labels = sorted(counts["train"])
@@ -104,8 +105,12 @@ def manifests(root):
     if root:
         folder = datasets.ImageFolder(ir.image_dir(root))
         check(folder.classes == labels, "folder labels")
+        local = {Path(p).relative_to(folder.root).as_posix() for p, _ in folder.samples}
+        listed = paths["train"] | paths["val"]
+        check(local == listed, f"{len(local-listed)} unlisted and {len(listed-local)} missing images")
         ir.mamba_cl_partition(folder)
-    check(sum(counts["train"].values()) + sum(counts["val"].values()) == 30000, "manifest size")
+    for split, expected in (("train", 24000), ("val", 6000)):
+        check(len(paths[split]) == expected, f"{split}: expected {expected} paths")
     return {wnid: dict(label=i, train=counts["train"][wnid], val=counts["val"][wnid])
             for i, wnid in enumerate(labels)}
 
