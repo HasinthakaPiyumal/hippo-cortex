@@ -1,0 +1,19 @@
+version: '3.8'
+
+services:
+  eval:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    volumes:
+      - ./results:/data/results
+      - ./reports:/data/reports
+    environment:
+      - INPUT_DIR=/data/results
+      - OUTPUT_DIR=/data/reports
+    command: >
+      sh -c "
+        python scripts/validate_results.py --input /data/results/*.json &&
+        python scripts/stage1_stats_report.py --input /data/results/*.json --out-dir /data/reports &&
+        python scripts/plot_continual_learning_curves.py --input /data/results/*.json --out-dir /data/reports/plots
+      "
