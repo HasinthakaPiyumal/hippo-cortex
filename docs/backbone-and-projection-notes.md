@@ -121,3 +121,35 @@ toward it, so a longer warmup lets the old columns drift for longer before repla
 These memories preserve different objects: parameter-input statistics, a full previous network,
 and compact per-class feature distributions, respectively. HippoCortex keeps the first in its
 trainer (`null_space: param`, the default) and the third in its sleep phase.
+
+## Common failure modes and checks
+
+- **Unexpected backbone gradients:** print trainable parameter names and compare them with the
+  `x_proj*`, `out_proj.weight`, `A_log`, `A_b_log`, and active head patterns.
+- **Missing or silent projection readers:** check that `reload_params()` ran after checkpoint
+  loading (it attaches the readers). "IntermReaders that never fired" from `collect()` usually
+  means the A and B readers saw a trainable `x_proj_B`; they fire only with every parameter frozen.
+- **Feature projector stops growing:** `current_rank == rank_budget` after an early task means
+  later tasks add no protected directions.
+- **Projection dimension mismatch:** compare the reader covariance dimension with the parameter
+  input axis (right projection) or channel/output axis (left projection).
+- **Unstable knee or empty spectrum:** inspect the singular values, covariance scale, and the
+  resulting null dimension before changing `eta`; the knee is spectrum-dependent.
+- **Unexpected update shrinkage:** measure update norms before and after projection and compare
+  them with the kept fraction above; at `eta = 0.95` the effective learning rate can be an order
+  of magnitude below the configured one.
+- **Replay loss is zero:** check that an earlier task exists in the buffer, the head is shared,
+  replay weight is nonzero, and the old head snapshot was made at task start.
+- **Poor old-class logits after replay:** verify the `old` versus `seen` class slice and
+  temperature, then check replay sample counts and warmup/joint phase configuration.
+- **Sleep covariance reconstruction error:** check feature count versus requested PPCA rank,
+  covariance normalization (`LowRankStats` divides by `N`, `torch.cov` by `N - 1`), and that
+  features are finite and have the configured dimension.
+
+For local measurements without datasets or downloads, run
+`python scripts/profile_projection_and_sleep.py --quick` (under a minute on a two-core laptop CPU).
+TinyDefocus has no `IntermReader`s, so quick mode runs `ParamNullSpace.collect()` and `update()` on
+a randomly initialised two-block, 32-d Vim-small. From one timed 768-d SVD it extrapolates the SVD
+time of `update()` on Vim-small's 216 matrices; that is a lower bound, as `update()` also finds each
+knee and builds each projector (on a two-core CPU, 31 s of SVDs against 53 s for the real call).
+Without `--quick` both use a full Vim-small at 224 px.
