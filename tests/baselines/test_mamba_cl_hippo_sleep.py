@@ -256,7 +256,8 @@ def test_glue_state_round_trip():
     res = _run(hs, model, heads)
     other = hippo_sleep.HippoSleep(args, model, N_CLASSES, CPT, TASKS, device="cpu")
     other.load_state_dict(hs.state_dict())
-    again = other.evaluate(model, TASKS - 1, [Images(task_classes(j), n=6, seed=10 + j) for j in range(TASKS)])
+    # test sets may also come as callables (built one at a time)
+    again = other.evaluate(model, TASKS - 1, [lambda j=j: Images(task_classes(j), n=6, seed=10 + j) for j in range(TASKS)])
     for v in res:
         assert again[v]["acc_matrix"][-1] == res[v]["acc_matrix"][-1]
     with pytest.raises(ValueError):
