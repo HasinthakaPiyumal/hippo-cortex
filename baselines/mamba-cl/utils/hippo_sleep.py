@@ -193,7 +193,8 @@ class HippoSleep:
     @keep_rng
     @torch.no_grad()
     def evaluate(self, model: nn.Module, t: int, test_datasets: list) -> dict[str, dict]:
-        """test_datasets[j]: task j's test images (global labels), j = 0..t. Fills the accuracy matrices."""
+        """test_datasets[j]: task j's test images (global labels), j = 0..t, or a callable that builds them (so only one
+        task's images are in memory at a time). Fills the accuracy matrices."""
         was = model.training
         model.eval()
         hi = (t + 1) * self.cpt
@@ -204,6 +205,7 @@ class HippoSleep:
         cil_hits = {v: 0 for v in self.variants}
         til_hits = {v: 0 for v in self.variants}
         for j, ds in enumerate(test_datasets):
+            ds = ds() if callable(ds) else ds
             c_hits, t_hits, n = {v: 0 for v in self.variants}, {v: 0 for v in self.variants}, 0
             for images, y in loader(ds, self.args.eval_batch_size, self.args.eval_workers):
                 images, y = images.to(self.device, non_blocking=True), y.to(self.device)

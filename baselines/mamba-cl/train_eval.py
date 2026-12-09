@@ -766,8 +766,9 @@ def run_hippo_sleep(GVM: GlobalVarsManager, model: DefocusAttentionNetwork, task
 def evaluate_hippo_sleep(GVM: GlobalVarsManager, model: DefocusAttentionNetwork, taskid: int) -> None:
     _etimer = ttime()
     model = set_model_mode(GVM, model, training=False)
-    test_sets = [define_dataset(GVM, GVM.cl_mngr.get_classes(_j), training=False, transform_type=GVM.args.transform_type, target_map_to_local=False)
-                 for _j in range(taskid + 1)]
+    # built one at a time (with --sample_type image a dataset holds its decoded images)
+    test_sets = [lambda _j=_j: define_dataset(GVM, GVM.cl_mngr.get_classes(_j), training=False, transform_type=GVM.args.transform_type,
+                                              target_map_to_local=False) for _j in range(taskid + 1)]
     res = GVM.hs.evaluate(model, taskid, test_sets)
     _plain = float(GVM.acc_mat_dict['AccClassIncList'][taskid])
     print(f":: ** sleep eval took {misc.format_duration(ttime() - _etimer)}; plain Mamba-CL AA {_plain:>6.2%} **")
