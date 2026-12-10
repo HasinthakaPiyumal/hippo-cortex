@@ -159,7 +159,10 @@ def image_tasks():
 def imagenet(root, temp):
     data = datasets.ImageFolder(folders(root, temp, "imagenet-r", 200, 2))
     check(len(data.classes) == 200, "expected 200 folders")
-    n = len(data)
+    return verify_partition(len(data))
+
+
+def verify_partition(n):
     generator = torch.Generator().manual_seed(0)
     order = torch.randperm(n, generator=generator)
     b = int(.8*n)
@@ -336,6 +339,7 @@ def main():
         "Saved CIFAR split": lambda: saved_split(root, temp, args.seed),
         "CIFAR": lambda: cifar(root, args.seed),
         "Mamba-CL": lambda: manifests(root),
+        "Split rounding": lambda: verify_partition(257),
         "ImageNet-R tasks": image_tasks,
         "ImageNet-R labels": image_labels,
         "ImageNet-R": lambda: imagenet(root, temp),
