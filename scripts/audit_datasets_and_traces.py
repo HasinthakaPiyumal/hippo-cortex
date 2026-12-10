@@ -226,6 +226,22 @@ def buffer_audit():
     return sizes
 
 
+def covariance_audit():
+    x = torch.randn(96, 24, generator=torch.Generator().manual_seed(37))
+    x[:, 1] += 2 * x[:, 0]
+    centered = x - x.mean(0)
+    expected = centered.T @ centered / len(x)
+    for rank in (16, 24):
+        trace = LowRankStats(rank)
+        trace.update(0, x)
+        actual = trace.covariance(0)
+        torch.testing.assert_close(actual.diagonal(), expected.diagonal())
+        check(torch.linalg.eigvalsh(actual).min() >= -1e-5, "negative covariance eigenvalue")
+        if rank == 24:
+            torch.testing.assert_close(actual, expected)
+    return "Rank 16 preserves diagonal, full rank recovers covariance"
+
+
 def scaling():
     d, rank = 384, 16
     trace = LowRankStats(rank)
@@ -338,6 +354,7 @@ def main():
     root = args.data_root
     audits = {
         "StatsBuffer": buffer_audit,
+        "PPCA covariance": covariance_audit,
         "Scaling": scaling,
         "Generator": lambda: generator_audit(args.seed),
         "CVAE checkpoint": lambda: checkpoint(args.seed),
