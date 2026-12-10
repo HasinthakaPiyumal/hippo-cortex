@@ -129,6 +129,20 @@ def folders(root, temp, name, classes, samples):
     return path
 
 
+def image_tasks():
+    for protocol, tasks in (("inf_ssm", 10), ("mamba_cl", 20)):
+        width = 200 // tasks
+        for seed in (None, 17):
+            groups = ir.get_task_classes(protocol, seed=seed)
+            order = np.arange(200)
+            if protocol == "mamba_cl":
+                rng = np.random.Generator(np.random.PCG64(2024 if seed is None else seed))
+                rng.shuffle(order)
+            expected = order.reshape(tasks, width).tolist()
+            check(groups == dict(enumerate(expected)), f"{protocol} class order, seed={seed}")
+    return "Natural 10x20 and PCG64 20x10"
+
+
 def imagenet(root, temp):
     data = datasets.ImageFolder(folders(root, temp, "imagenet-r", 200, 2))
     check(len(data.classes) == 200, "expected 200 folders")
@@ -309,6 +323,7 @@ def main():
         "Saved CIFAR split": lambda: saved_split(root, temp, args.seed),
         "CIFAR": lambda: cifar(root, args.seed),
         "Mamba-CL": lambda: manifests(root),
+        "ImageNet-R tasks": image_tasks,
         "ImageNet-R": lambda: imagenet(root, temp),
         "Caltech": lambda: caltech(root, temp, baseline),
         "Transforms": lambda: transforms(baseline),
