@@ -334,11 +334,20 @@ def fidelity(seed):
                    cvae=model.sample(0, 2048, (mean, var)),
                    ppca=torch.cat([ppca.sample(i, 1024, g) for i in range(2)]))
     result = {}
+    centers = torch.stack([cluster.mean(0) for cluster in clusters])
+
+    def radius(points):
+        return torch.cdist(points, centers).amin(dim=1).mean()
+
+    reference_radius = radius(x)
     for name, y in samples.items():
         error = (y.mean(0)-mean).norm()
         ratio = y.var(0, unbiased=False).sum()/var.sum()
         check(torch.isfinite(error + ratio) and ratio > 0, name)
-        result[name] = dict(mean_l2=error.item(), variance_ratio=ratio.item())
+        relative_radius = radius(y) / reference_radius
+        check(torch.isfinite(relative_radius), f"{name} cluster distance")
+        result[name] = dict(mean_l2=error.item(), variance_ratio=ratio.item(),
+                            radius_ratio=relative_radius.item())
     return result
 
 
@@ -397,9 +406,9 @@ def main():
             rows.append(f"| {name} | {status} | {detail.replace('|', '/')} |")
     if results["Fidelity"]["status"] == "PASS":
         rows.extend(["", "## Two-cluster replay", "",
-                     "| Method | Mean L2 | Variance ratio |", "|---|---:|---:|"])
+                     "| Method | Mean L2 | Variance ratio | Radius ratio |", "|---|---:|---:|---:|"])
         for method, metrics in results["Fidelity"]["result"].items():
-            rows.append(f"| {method} | {metrics['mean_l2']:.5f} | {metrics['variance_ratio']:.5f} |")
+            rows.append(f"| {method} | {metrics['mean_l2']:.5f} | {metrics['variance_ratio']:.5f} | {metrics['radius_ratio']:.5f} |")
     report = "\n".join(rows) + "\n"
     print(report)
     if args.out_md:
