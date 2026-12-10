@@ -2,6 +2,7 @@
 import argparse
 import ast
 from collections import Counter
+from importlib.metadata import version
 from io import BytesIO
 import json
 from pathlib import Path
@@ -313,12 +314,18 @@ def main():
         "Transforms": lambda: transforms(baseline),
     }
     results = {}
-    rows = ["| Audit | Status | Details |", "|---|---|---|"]
+    packages = {name: version(name) for name in ("torch", "torchvision", "numpy", "timm")}
+    mode = "synthetic" if args.synthetic else "local"
+    rows = [f"# Stage 1 audit ({mode}, seed {args.seed})", "",
+            ", ".join(f"{key} {value}" for key, value in packages.items()), "",
+            "| Audit | Status | Details |", "|---|---|---|"]
     with TemporaryDirectory() as temp:
         for name, audit in audits.items():
             try:
                 value = audit()
                 detail = str(value) if name != "Mamba-CL" else "200 classes, disjoint paths"
+                if name == "Fidelity":
+                    detail = "Finite moments and positive variance (see below)"
                 if name == "Scaling":
                     detail = f"10-250 classes, {value[0]['ppca']//10} bytes/class PPCA"
                 status = "PASS" if value is not None else "SKIP"
@@ -329,13 +336,18 @@ def main():
                 detail = value
             results[name] = dict(status=status, result=value)
             rows.append(f"| {name} | {status} | {detail.replace('|', '/')} |")
+    if results["Fidelity"]["status"] == "PASS":
+        rows.extend(["", "## Two-cluster replay", "",
+                     "| Method | Mean L2 | Variance ratio |", "|---|---:|---:|"])
+        for method, metrics in results["Fidelity"]["result"].items():
+            rows.append(f"| {method} | {metrics['mean_l2']:.5f} | {metrics['variance_ratio']:.5f} |")
     report = "\n".join(rows) + "\n"
     print(report)
     if args.out_md:
         args.out_md.write_text(report, encoding="utf8")
     if args.out_json:
         args.out_json.write_text(json.dumps(dict(seed=args.seed, synthetic=args.synthetic,
-                                                 audits=results), indent=2, allow_nan=False), encoding="utf8")
+                                                 packages=packages, audits=results), indent=2, allow_nan=False), encoding="utf8")
     return int(any(item["status"] == "FAIL" for item in results.values()))
 
 
