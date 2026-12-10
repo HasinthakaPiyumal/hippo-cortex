@@ -88,3 +88,19 @@ temporary folder entries and the checked-in manifests. It does not decode images
   generated population variance by the source total. Targets are zero and one.
   PASS requires finite metrics and positive variance. These moments alone cannot
   establish preservation of separate clusters.
+
+## Reading the audit report
+
+Compare runs with matching mode, seed and package versions. Markdown rounds
+the replay metrics to five decimal places. JSON preserves the full precision
+and includes per-class manifest counts and the memory sweep.
+
+| Check | What to investigate |
+|---|---|
+| Saved CIFAR split | SKIP means the selected seed has no saved mapping. FAIL means the file cannot be read or its task labels differ from the seeded permutation. Check the root and seed before reusing a mapping. |
+| Mamba-CL | Expect 24,000 unique training paths and 6,000 unique validation paths. Local mode also requires every ImageFolder image to appear in exactly one list. Check for stray images or an incomplete extraction. |
+| CVAE checkpoint | A fresh two-task model must reproduce both seeded sample batches after a state-dictionary round trip in memory. This check never opens experiment checkpoints. |
+
+Synthetic mode writes its CIFAR mapping only inside a temporary directory.
+Local mode reads existing mappings without replacing them. A skipped mapping
+does not fail the command. Any failed check produces a nonzero exit code.
