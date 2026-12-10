@@ -216,7 +216,13 @@ def buffer_audit():
             torch.testing.assert_close(mean, x.double().mean(0).to(dtype))
             torch.testing.assert_close(variance, x.double().var(0, unbiased=False).to(dtype))
             check(buf.memory_bytes() == (task+1)*8*x.element_size(), str(dtype))
-        sizes[str(dtype)] = buf.memory_bytes()
+        before = buf.memory_bytes()
+        buf.update(1, x[:1])
+        check(buf.task_ids() == [0, 1] and buf.memory_bytes() == before, "overwrite accounting")
+        torch.testing.assert_close(buf.get_stats(0)[0], x.mean(0))
+        torch.testing.assert_close(buf.get_stats(1)[0], x[0])
+        torch.testing.assert_close(buf.get_stats(1)[1], torch.zeros_like(x[0]))
+        sizes[str(dtype)] = before
     return sizes
 
 
