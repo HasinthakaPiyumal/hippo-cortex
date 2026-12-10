@@ -404,6 +404,14 @@ def main():
                 detail = value
             results[name] = dict(status=status, result=value)
             rows.append(f"| {name} | {status} | {detail.replace('|', '/')} |")
+    if results["Scaling"]["status"] == "PASS":
+        rows.extend(["", "## Replay memory in bytes", "",
+                     "| Classes | Buffer + CVAE | PPCA payload | PPCA backing | Raw features |",
+                     "|---:|---:|---:|---:|---:|"])
+        for point in results["Scaling"]["result"]:
+            combined = point["stats"] + point["generator"]
+            rows.append(f"| {point['classes']} | {combined:,} | {point['ppca']:,} "
+                        f"| {point['ppca_backing']:,} | {point['raw']:,} |")
     if results["Fidelity"]["status"] == "PASS":
         rows.extend(["", "## Two-cluster replay", "",
                      "| Method | Mean L2 | Variance ratio | Radius ratio |", "|---|---:|---:|---:|"])
