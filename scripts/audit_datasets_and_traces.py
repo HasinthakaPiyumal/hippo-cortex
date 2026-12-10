@@ -360,6 +360,15 @@ def main():
     parser.add_argument("--out-md", type=Path)
     parser.add_argument("--out-json", type=Path)
     args = parser.parse_args()
+    if not 0 <= args.seed < 2**64:
+        parser.error("--seed must be an unsigned 64-bit integer")
+    if args.out_md and args.out_json:
+        md, js = args.out_md, args.out_json
+        if md.resolve() == js.resolve() or (md.exists() and js.exists() and md.samefile(js)):
+            parser.error("--out-md and --out-json must use distinct files")
+    for path in (args.out_md, args.out_json):
+        if path and (path.is_dir() or not path.parent.is_dir()):
+            parser.error(f"expected a file in an existing directory: {path}")
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
