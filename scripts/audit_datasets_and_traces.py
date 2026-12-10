@@ -129,6 +129,19 @@ def folders(root, temp, name, classes, samples):
     return path
 
 
+def image_labels():
+    # Use paths as sample IDs to exercise __getitem__ without decoding images.
+    targets = list(range(200)) * 2
+    folder = SimpleNamespace(targets=targets, samples=list(enumerate(targets)), loader=int)
+    selected = list(range(399, 199, -1))
+    for protocol in ("inf_ssm", "mamba_cl"):
+        for classes in ir.get_task_classes(protocol).values():
+            view = ir._TaskDataset(folder, selected, classes, int)
+            expected = sorted((200 + label, local) for local, label in enumerate(classes))
+            check([view[i] for i in range(len(view))] == expected, f"{protocol} remapping")
+    return "All 200 labels in both protocols"
+
+
 def image_tasks():
     for protocol, tasks in (("inf_ssm", 10), ("mamba_cl", 20)):
         width = 200 // tasks
@@ -324,6 +337,7 @@ def main():
         "CIFAR": lambda: cifar(root, args.seed),
         "Mamba-CL": lambda: manifests(root),
         "ImageNet-R tasks": image_tasks,
+        "ImageNet-R labels": image_labels,
         "ImageNet-R": lambda: imagenet(root, temp),
         "Caltech": lambda: caltech(root, temp, baseline),
         "Transforms": lambda: transforms(baseline),
