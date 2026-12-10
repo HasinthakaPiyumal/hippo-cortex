@@ -270,6 +270,9 @@ def generator_audit(seed):
         mse = (rec-x).square().mean()
         kl = (mu.square() + logvar.expm1() - logvar).mean()/2
         torch.testing.assert_close(model.elbo_loss(rec, x, mu, logvar), mse + kl)
+        for beta in (0.0, 0.25, 2.0):
+            weighted = model.elbo_loss(rec, x, mu, logvar, beta=beta)
+            torch.testing.assert_close(weighted, mse + beta * kl)
         check(torch.isfinite(mse + kl) and kl >= 0, "invalid loss")
         for data in (x[:1], x):
             buf = StatsBuffer()
