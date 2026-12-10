@@ -104,3 +104,26 @@ and includes per-class manifest counts and the memory sweep.
 Synthetic mode writes its CIFAR mapping only inside a temporary directory.
 Local mode reads existing mappings without replacing them. A skipped mapping
 does not fail the command. Any failed check produces a nonzero exit code.
+
+## Interpreting replay and split diagnostics
+
+The radius ratio measures how far generated samples lie from the nearest
+source cluster. Compute the Euclidean distance to each of the two original
+class means, retain the smaller distance for each point and average. Divide
+the generated average by the source average. A value above one indicates
+greater dispersion around the original centers. A value near one can still
+hide a missing cluster, so review mean L2 and variance ratio alongside it.
+
+Read the Markdown memory table by row. Each row adds ten classes and one
+task. Buffer + CVAE includes the shared generator once. For PPCA, compare
+payload for compact storage and backing bytes for retained tensor storage.
+The covariance check separately verifies marginal variances at rank 16 and
+the complete covariance at full rank on a correlated 24-dimensional fixture.
+
+The ImageNet-R label check uses sample IDs to expose incorrect split filtering
+or class remapping. The 257-image rounding fixture should yield 184 training,
+21 validation and 52 test images. These fixtures also run in local mode.
+
+Choose an unsigned 64-bit seed and distinct Markdown and JSON filenames in
+existing directories. Existing report files are replaced on a successful
+export. Argument errors exit with code 2 before any report is written.
