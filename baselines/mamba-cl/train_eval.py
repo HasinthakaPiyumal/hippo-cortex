@@ -804,9 +804,8 @@ def build_vim_model(GVM: GlobalVarsManager) -> nn.Module:
         if args.shuffle_classes:
             raise SystemExit("inf_ssm_task0 was trained on classes 0-9: pass --shuffle_classes False (Inf-SSM's natural class order)")
         from huggingface_hub import hf_hub_download
-        # only the seed-0 file is released: every seed starts from it, and only the training randomness differs
         repo, fn = vim_mamba.INF_SSM_TASK0
-        path = hf_hub_download(repo, fn.format(seed=0))
+        path = hf_hub_download(repo, fn.format(seed=args.seed))
     model = vim_mamba.MODELS[args.model](grad_ckpt=args.grad_ckpt)
 
     missing, unexpected = vim_mamba.load_finetune(model, path)
