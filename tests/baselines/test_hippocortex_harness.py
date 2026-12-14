@@ -197,3 +197,63 @@ def test_run_tag_and_max_tasks(monkeypatch):
                                       "--cl_method", "hippocortex", "--run_tag", "diag", "--max_tasks", "3"])
     args = train_eval.get_args()
     assert args.sleep_ldc_ridge == 0.1 and args.sleep_ldc_strong_ridge == 1.0 and args.sleep_ldc_weak_ridge == 0.01 and args.max_tasks == 3 and train_eval.run_name(args).endswith("_seed_0_diag")
+
+
+FINAL_HEADS = ["class_lowrank", "class_lowrank_sdc", "class_lowrank_ldc", "class_lowrank_ldc_mean",
+               "class_lowrank_ldc_weak", "class_lowrank_ldc_resid", "class_lowrank_ldc_resid_half",
+               "class_lowrank_wa", "class_lowrank_ldc_wa", "class_lowrank_ldc_shy"]
+
+
+def test_eta_zero_is_no_projection():
+    """--null_eta 0 (the noproj ablation): P = I, so the projected update is the optimiser's own update."""
+    model = mamba_cl.build_model("vim_small", None, num_classes=N_CLASSES, img_size=32, depth=2, embed_dim=32, patch_size=16) \
+        if False else None  # build_model needs a checkpoint path; use the tiny model with readers instead
+    model = tiny_model()
+    ns = mamba_cl.NullSpace(model, 0.0)
+    ds = SeqImages()
+    ds.set_task(0)
+    ns.collect(model, ds, 4, 0, torch.device("cpu"))
+    for name, P in ns.proj.items():
+        torch.testing.assert_close(P, torch.eye(P.shape[0]), msg=name)
+    plist = ns.params(model)
+    assert plist, "no projected parameters are trained"
+    before = mamba_cl.NullSpace.snapshot(plist)
+    with torch.no_grad():
+        for p, _, _ in plist:
+            p.add_(torch.randn_like(p) * 0.01)
+    moved = [p.detach().clone() for p, _, _ in plist]
+    mamba_cl.NullSpace.project_(plist, before)
+    for (p, _, _), m in zip(plist, moved):
+        torch.testing.assert_close(p, m)
+
+
+def test_final_run_heads_survive_the_checkpoint(tmp_path, monkeypatch):
+    """The ten sleep heads of the Stage 1 final-runs notebook: two sleeps with drift, checkpoint, resume."""
+    R = make_run(tmp_path)
+    R.args.sleep_variants = FINAL_HEADS
+    R.sleep_accum = {v: {} for v in FINAL_HEADS}
+    model = tiny_model()
+    R.sleep = train_eval.build_sleep(R.args, model)
+    train, test = SeqImages(), SeqImages(seed=1)
+    run_task(R, model, 0, train, test)
+    old, _ = train_eval.task_features(R, model, train, 1)
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if "out_proj" in n:
+                p.add_(0.05)
+    train_eval.run_sleep(R, 1, model, train, old_feats=old)
+    res = train_eval.sleep_evaluate(R, model, _loader(test), 1)
+    assert set(res) == set(FINAL_HEADS)
+    R.run_dir = str(tmp_path / "run")
+    os.makedirs(R.run_dir)
+    train_eval.save_task_checkpoint(R, model, 1)
+
+    R2 = make_run(tmp_path)
+    R2.args.sleep_variants = FINAL_HEADS
+    R2.sleep_accum = {v: {} for v in FINAL_HEADS}
+    model2 = tiny_model(seed=5)
+    R2.sleep = train_eval.build_sleep(R2.args, model2)
+    monkeypatch.setattr(train_eval, "run_name", lambda args: "run")
+    assert train_eval.setup_checkpointing(R2, model2) == 2
+    for v in FINAL_HEADS:
+        torch.testing.assert_close(R2.sleep.heads[v].weight, R.sleep.heads[v].weight)
