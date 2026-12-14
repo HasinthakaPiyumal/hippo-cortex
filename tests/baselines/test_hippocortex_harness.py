@@ -257,3 +257,46 @@ def test_final_run_heads_survive_the_checkpoint(tmp_path, monkeypatch):
     assert train_eval.setup_checkpointing(R2, model2) == 2
     for v in FINAL_HEADS:
         torch.testing.assert_close(R2.sleep.heads[v].weight, R.sleep.heads[v].weight)
+
+
+def test_validation_metrics_for_every_head(tmp_path, monkeypatch):
+    """End-of-task validation metrics: written to results.json for the training head and each sleep head, kept in
+    the task checkpoint, and computed without drawing from the training generator R.g."""
+    R = make_run(tmp_path)
+    R.args.sleep_variants = FINAL_HEADS
+    R.sleep_accum = {v: {} for v in FINAL_HEADS}
+    R.sleep_val_accum = {v: {} for v in FINAL_HEADS}
+    R.args.num_tasks = 2
+    model = tiny_model()
+    R.sleep = train_eval.build_sleep(R.args, model)
+    train, test, val = SeqImages(), SeqImages(seed=1), SeqImages(seed=2)
+    R.run_dir = str(tmp_path / "run")
+    os.makedirs(R.run_dir)
+    for t in range(2):
+        run_task(R, model, t, train, test)
+        g_state = R.g.get_state()
+        train_eval.validate(R, model, _loader(val), t)
+        assert torch.equal(R.g.get_state(), g_state)
+        train_eval.write_results(R, t)
+    import json
+    res = json.load(open(os.path.join(R.run_dir, train_eval.RESULTS)))
+    assert set(res["val"]) == {"plain", *FINAL_HEADS}
+    for v, r in res["val"].items():
+        assert 0 <= r["AA"] <= 1 and len(r["acc_matrix"]) == 2, v
+    train_eval.save_task_checkpoint(R, model, 1)
+    R2 = make_run(tmp_path)
+    R2.args.sleep_variants = FINAL_HEADS
+    model2 = tiny_model(seed=5)
+    R2.sleep = train_eval.build_sleep(R2.args, model2)
+    monkeypatch.setattr(train_eval, "run_name", lambda args: "run")
+    assert train_eval.setup_checkpointing(R2, model2) == 2
+    assert R2.val_accum == R.val_accum and R2.sleep_val_accum == R.sleep_val_accum
+
+
+def test_val_eval_loader_uses_the_eval_transform():
+    R = make_run()
+    R.args.input_size, R.args.eval_crop_ratio = 32, 0.875
+    ds = SeqImages()
+    loader = train_eval.val_eval_loader(R, ds)
+    assert loader.dataset is not ds and loader.dataset.transform is not None
+    assert loader.generator is not R.g

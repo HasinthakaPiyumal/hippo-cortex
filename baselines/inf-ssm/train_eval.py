@@ -247,6 +247,10 @@ class Run:
     sleep = None                                   # hippocortex.cl.sleep.SleepPhase with --sleep
     sleep_accum: dict                              # variant -> accum dict, same layout as accum
 
+    def __init__(self) -> None:
+        self.val_accum: dict = {}        # accum layout, end-of-task metrics on the validation split (eval transform)
+        self.sleep_val_accum: dict = {}  # variant -> the same for each sleep head
+
 
 def rng_state(R: Run) -> dict:
     return {'python': random.getstate(), 'numpy': np.random.get_state(), 'torch': torch.get_rng_state(),
@@ -316,6 +320,10 @@ def write_results(R: Run, t: int) -> None:
     if R.sleep is not None:
         results['sleep'] = {v: summary(R, t, acc) for v, acc in R.sleep_accum.items()}
         results['sleep_memory_bytes'] = R.sleep.memory_bytes()
+    if len(R.val_accum.get('mean_class_acc', [])) == n:
+        # the same metrics on the validation split (held out of training, eval transform): choose the head here, not on test
+        results['val'] = {'plain': summary(R, t, R.val_accum),
+                          **{v: summary(R, t, acc) for v, acc in R.sleep_val_accum.items()}}
     if R.run_dir is not None:
         with open(os.path.join(R.run_dir, RESULTS), 'w') as f:
             json.dump(results, f, indent=2, default=str)
@@ -332,7 +340,9 @@ def write_results(R: Run, t: int) -> None:
                    **{f'test/class_{i}_acc': M[t][i] for i in range(n)},
                    **{f'sleep/{v}/{k}': sv[k] for v, sv in results.get('sleep', {}).items() for k in ('AA', 'AIA', 'FM', 'TIL')},
                    **{f'sleep/{v}/class_{i}_acc': sv['acc_matrix'][t][i] for v, sv in results.get('sleep', {}).items()
-                      for i in range(n)}})
+                      for i in range(n)},
+                   **{(f'val_cil/{k}' if v == 'plain' else f'sleep/{v}/val_{k}'): sv[k]
+                      for v, sv in results.get('val', {}).items() for k in ('AA', 'AIA', 'FM')}})
 
 
 def save_task_checkpoint(R: Run, model: nn.Module, t: int) -> None:
@@ -342,7 +352,8 @@ def save_task_checkpoint(R: Run, model: nn.Module, t: int) -> None:
                  'elapsed': ttime() - R.start_time, 'rng': rng_state(R),
                  'null_space': R.null_space.state_dict() if R.null_space is not None else None,
                  'sleep': R.sleep.state_dict() if R.sleep is not None else None,
-                 'sleep_accum': R.sleep_accum if R.sleep is not None else None}, os.path.join(R.run_dir, CKPT_TASK))
+                 'sleep_accum': R.sleep_accum if R.sleep is not None else None,
+                 'val_accum': R.val_accum, 'sleep_val_accum': R.sleep_val_accum}, os.path.join(R.run_dir, CKPT_TASK))
     for fn in (CKPT_EPOCH, CKPT_BEST):
         if os.path.exists(_p := os.path.join(R.run_dir, fn)):
             os.remove(_p)
@@ -373,6 +384,8 @@ def setup_checkpointing(R: Run, model: nn.Module) -> int:
         tasks_done = ckpt['tasks_done']
         model.load_state_dict(ckpt['model'])
         R.accum = ckpt['accum']
+        R.val_accum = ckpt.get('val_accum') or {}  # older checkpoints have no validation results
+        R.sleep_val_accum = ckpt.get('sleep_val_accum') or {}
         R.start_time = ttime() - ckpt['elapsed']
         set_rng_state(R, ckpt['rng'])
         if R.null_space is not None:
@@ -558,6 +571,14 @@ def features(R: Run, model: nn.Module, dataset) -> tuple[Tensor, Tensor]:
     return torch.cat(xs), torch.cat(ys)
 
 
+def val_eval_loader(R: Run, ds_val) -> DataLoader:
+    """The validation split with the eval transform, for the end-of-task class-incremental metrics. Its own generator:
+    the extra passes must not draw from R.g, which the train loader uses."""
+    ds = mamba_cl.eval_view(ds_val, build_transform(False, R.args))
+    return DataLoader(ds, sampler=SequentialSampler(ds), batch_size=R.args.batch_size * 2, num_workers=R.args.workers,
+                      pin_memory=True, generator=torch.Generator().manual_seed(0))
+
+
 def build_sleep(args, model: nn.Module):
     """hippocortex.cl.sleep.SleepPhase sized for this model (the repo root is put on sys.path)."""
     root = os.path.abspath(os.path.join(os.path.dirname(__file__), '../..'))
@@ -623,6 +644,18 @@ def sleep_evaluate(R: Run, model: nn.Module, loader: DataLoader, task_id: int) -
         r['mean_class_acc'] = sum(r[f'class_{i}_acc'] for i in range(task_id + 1)) / (task_id + 1)
         r['mean_task_acc'] = sum(r[f'task_{i}_acc'] for i in range(task_id + 1)) / (task_id + 1)
     return out
+
+
+def validate(R: Run, model: nn.Module, loader: DataLoader, t: int) -> None:
+    """End-of-task class-incremental accuracy on the validation split, for the training head and every sleep head."""
+    if len(R.val_accum.get('mean_class_acc', [])) != t:
+        return  # resumed from a checkpoint written before validation was added: the history would have holes
+    for k, v in cl_evaluate(R, model, loader, t).items():
+        R.val_accum.setdefault(k, []).append(v)
+    if R.sleep is not None:
+        for variant, res in sleep_evaluate(R, model, loader, t).items():
+            for k, v in res.items():
+                R.sleep_val_accum[variant].setdefault(k, []).append(v)
 
 
 def train_one_task(R: Run, t: int, model: nn.Module, loader_train: DataLoader, loader_val: DataLoader, criterion, mixup_fn) -> None:
@@ -699,6 +732,7 @@ def main():
     R.args = args
     R.accum = {}
     R.sleep_accum = {}
+    R.val_accum, R.sleep_val_accum = {}, {}
     R.start_time = ttime()
 
     seed = args.seed
@@ -735,6 +769,7 @@ def main():
     loader_train = DataLoader(ds_train, sampler=RandomSampler(ds_train), batch_size=args.batch_size, drop_last=True, **loader_kw)
     loader_val = DataLoader(ds_val, sampler=SequentialSampler(ds_val), batch_size=args.batch_size * 2, drop_last=False, **loader_kw)
     loader_test = DataLoader(ds_test, sampler=SequentialSampler(ds_test), batch_size=args.batch_size * 2, drop_last=False, **loader_kw)
+    loader_val_eval = val_eval_loader(R, ds_val)
 
     mixup_fn = None
     if args.mixup > 0 or args.cutmix > 0:
@@ -759,6 +794,7 @@ def main():
     if args.sleep:
         R.sleep = build_sleep(args, model)
         R.sleep_accum = {v: {} for v in R.sleep.variants}
+        R.sleep_val_accum = {v: {} for v in R.sleep.variants}
         print(f":: sleep: variants {list(R.sleep.variants)}, rank {args.sleep_rank}, {args.sleep_samples} samples/class, "
               f"{args.sleep_steps} head steps at lr {args.sleep_lr:g}")
     print(f":: {args.model}: {sum(p.numel() for p in model.parameters() if p.requires_grad) / 1e6:.1f}M trainable params "
@@ -788,6 +824,7 @@ def main():
             for variant, res in sleep_evaluate(R, model, loader_test, t).items():
                 for k, v in res.items():
                     R.sleep_accum[variant].setdefault(k, []).append(v)
+        validate(R, model, loader_val_eval, t)
         print(f"Task [{t + 1}/{args.num_tasks}]:: test " + " ".join(f"T{i + 1}={result[f'class_{i}_acc']:.2%}" for i in range(t + 1)), flush=True)
         write_results(R, t)
         if R.null_space is not None and t + 1 < args.num_tasks:
