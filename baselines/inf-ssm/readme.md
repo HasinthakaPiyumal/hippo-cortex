@@ -15,6 +15,7 @@ Mamba-CL under this same protocol:
 | File | What |
 |---|---|
 | `train_eval.py` | Class-incremental training + evaluation, checkpoints, HF mirror, W&B |
+| `trace_diag.py` | Finished HippoCortex run: stored class traces vs the final backbone, and one last sleep on real features (no training) |
 | `mamba_vim.py` | Vim-small/tiny and the bidirectional Mamba mixer that exposes the per-token `(A, C)` states |
 | `inf_ssm.py` | Inf-SSM distance on the infinite Grassmannian, penalty, DataParallel-safe forward wrapper |
 | `mamba_cl.py` | Mamba-CL's null-space projection as `--cl_method mamba_cl` (model from `../mamba-cl/utils/vim_mamba.py`) |

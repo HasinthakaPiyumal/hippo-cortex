@@ -345,3 +345,58 @@ def test_final_runs_notebook_presets(monkeypatch):
     # started on Kaggle before the 20-task presets were added: the name must not change, or the run would not resume
     assert names["cifar_s100_v2"] == "inf_ssm_hippocortex_eta0.95_mclopt_lr0.0002_hwd0_k16_vim_small_cifar100_t10_e40_seed_100_v2"
     assert "_t20_" in names["cifar_t20_s0"] and "_t20_" in names["inr_t20_s0"]
+
+
+def test_trace_diagnostics(tmp_path):
+    """trace_diag.py after two tasks with drift: the newest task's traces match its real features, old stale ones do
+    not, and the stored LDC head gives the accuracy the run reported."""
+    import trace_diag
+    R = make_run(tmp_path)
+    R.args.run_tag = ""
+    R.args.sleep_variants = FINAL_HEADS
+    R.sleep_accum = {v: {} for v in FINAL_HEADS}
+    model = tiny_model()
+    R.sleep = train_eval.build_sleep(R.args, model)
+    train, test = SeqImages(), SeqImages(seed=1)
+    run_task(R, model, 0, train, test)
+    old, _ = train_eval.task_features(R, model, train, 1)
+    with torch.no_grad():
+        for n, p in model.named_parameters():
+            if "out_proj" in n:
+                p.add_(0.05)
+    train_eval.run_sleep(R, 1, model, train, old_feats=old)
+    for variant, res in train_eval.sleep_evaluate(R, model, _loader(test), 1).items():
+        for k, v in res.items():
+            R.sleep_accum[variant].setdefault(k, []).append(v)
+    before = R.sleep.heads["class_lowrank_ldc"].weight.clone()
+    out = trace_diag.diagnose(R, model, train, test)
+    trace_diag.report(out)
+    assert [r["class"] for r in out["classes"]] == list(range(N_CLASSES)) and out["classes"][0]["n"] == 6
+    for r in out["classes"]:
+        if r["task"] == 2:
+            assert r["stale"] == pytest.approx(r["true"], rel=1e-3) and r["mapped"] == pytest.approx(r["true"], rel=1e-3)
+            assert r["stale_mean_dist"] < 1e-3
+        else:
+            assert r["stale_mean_dist"] > 1e-2
+    assert out["final"]["ldc"]["AA"] == pytest.approx(out["run_ldc_AA"])
+    assert torch.equal(R.sleep.heads["class_lowrank_ldc"].weight, before)  # the extra sleeps train copies
+
+
+def test_diagnostics_notebook_commands(monkeypatch):
+    """Part 1 must rebuild the names of the finished runs; part 2 must be a fresh run from ImageNet weights."""
+    import json
+    path = os.path.join(INF_SSM_DIR, "../../notebooks/kaggle/2026-12-16_oracle_and_trace_diagnostics.ipynb")
+    with open(path, encoding="utf-8") as f:
+        ns = {}
+        exec("".join(json.load(f)["cells"][1]["source"]), ns)
+
+    def parse(cmd):
+        monkeypatch.setattr(sys, "argv", cmd)
+        return train_eval.get_args()
+    for run, seed in ns["TRACE_SEEDS"].items():
+        args = parse(ns["TRACE_CMDS"][run])
+        assert train_eval.run_name(args) == f"inf_ssm_hippocortex_eta0.95_mclopt_lr0.0002_hwd0_k16_vim_small_cifar100_t10_e40_seed_{seed}_v2"
+        assert args.hf_repo == f"hasinthakapiyumal/hippocortex-final-cifar-s{seed}-v2" and args.sleep_variants == FINAL_HEADS
+    args = parse(ns["ORACLE_CMD"])
+    assert train_eval.run_name(args).endswith("_seed_0_oracle") and args.max_tasks == 3
+    assert args.full_run and args.finetune == "vim_small_in1k" and "oracle_current" in args.sleep_variants
