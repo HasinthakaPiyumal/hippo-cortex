@@ -300,3 +300,48 @@ def test_val_eval_loader_uses_the_eval_transform():
     loader = train_eval.val_eval_loader(R, ds)
     assert loader.dataset is not ds and loader.dataset.transform is not None
     assert loader.generator is not R.g
+
+
+def test_twenty_tasks_without_a_paper_preset(monkeypatch):
+    """20 tasks: the null-space methods take the 10-task schedule floor; Inf-SSM has no published lambda, so it is refused."""
+    for dataset, per_task in (("cifar100", 5), ("imagenet_r", 10)):
+        base = ["train_eval.py", "-d", dataset, "--optim", "mamba_cl", "--cl_method", "hippocortex", "--full_run",
+                "--finetune", "vim_small_in1k"]
+        monkeypatch.setattr(sys, "argv", base + ["-t", "20"])
+        a20 = train_eval.get_args()
+        monkeypatch.setattr(sys, "argv", base + ["-t", "10"])
+        a10 = train_eval.get_args()
+        assert a20.n_classes_per_task == per_task and "_t20_" in train_eval.run_name(a20)
+        for k in ("lr", "warmup_lr", "min_lr", "task_lr_scaling", "opt", "weight_decay"):
+            assert getattr(a20, k) == getattr(a10, k), k
+        monkeypatch.setattr(sys, "argv", ["train_eval.py", "-d", dataset, "-t", "20", "--cl_method", "reg"])
+        with pytest.raises(AssertionError, match="no paper preset"):
+            train_eval.get_args()
+
+
+def test_final_runs_notebook_presets(monkeypatch):
+    """Every RUN of the final-runs notebook builds a command the harness accepts, with its own run name and HF repo."""
+    import json
+    path = os.path.join(INF_SSM_DIR, "../../notebooks/kaggle/2026-12-13_stage1_final_runs.ipynb")
+    with open(path, encoding="utf-8") as f:
+        cell = "".join(json.load(f)["cells"][1]["source"])
+    head = 'RUN = "cifar_s0_v2"'
+    assert head in cell
+    ns = {}
+    exec(cell, ns)
+    names, repos = {}, set()
+    for run in ns["PRESETS"]:
+        c = {}
+        exec(cell.replace(head, f'RUN = "{run}"'), c)
+        monkeypatch.setattr(sys, "argv", [
+            "train_eval.py", "-d", c["DATASET"], "-t", str(c["TASKS"]), "-e", str(c["EPOCHS"]), "-b", str(c["BATCH"]),
+            "--seed", str(c["SEED"]), "--cl_method", c["CL_METHOD"], "--finetune", c["FINETUNE"], "--full_run",
+            "--null_eta", str(c["NULL_ETA"]), "--optim", c["OPTIM"], *c["EXTRA_ARGS"]])
+        args = train_eval.get_args()
+        names[run] = train_eval.run_name(args)
+        repos.add(c["HF_REPO"])
+        assert args.finetune == "vim_small_in1k" and args.sleep == (c["CL_METHOD"] == "hippocortex")
+    assert len(set(names.values())) == len(names) == len(repos)
+    # started on Kaggle before the 20-task presets were added: the name must not change, or the run would not resume
+    assert names["cifar_s100_v2"] == "inf_ssm_hippocortex_eta0.95_mclopt_lr0.0002_hwd0_k16_vim_small_cifar100_t10_e40_seed_100_v2"
+    assert "_t20_" in names["cifar_t20_s0"] and "_t20_" in names["inr_t20_s0"]

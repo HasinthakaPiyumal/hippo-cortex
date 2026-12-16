@@ -181,6 +181,11 @@ def get_args():
         args.lr = 2e-4 if args.lr is None else args.lr
         args.opt, args.weight_decay, args.task_lr_scaling, args.warmup_epochs = 'adam', 5e-5, 1.0, 0
     preset = PRESETS.get((args.dataset, args.num_tasks), {})
+    if not preset and args.optim == 'mamba_cl' and args.cl_method != 'reg':
+        # e.g. 20 tasks. Mamba-CL's optimiser settings do not depend on the split; only min_lr (the floor of its
+        # schedule) comes from the preset, so the 10-task one is used. Inf-SSM ('reg') has no published lambda for
+        # other splits: it still needs --reg_lambda and the LR flags
+        preset = {**PRESETS[(args.dataset, 10)], 'reg_lambda': 0.0, 'hf_dir': None}
     for k in ('lr', 'warmup_lr', 'min_lr', 'task_lr_scaling', 'reg_lambda'):
         if getattr(args, k) is None:
             assert k in preset, f"no paper preset for {args.dataset} with {args.num_tasks} tasks: pass --{k}"
