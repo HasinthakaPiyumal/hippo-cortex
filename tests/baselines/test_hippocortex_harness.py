@@ -606,3 +606,63 @@ def test_plugin_run_cell_and_posthoc_cell(monkeypatch):
             assert post.ckpt_dir == train.ckpt_dir == ns["CKPT_DIR"] and post.hf_repo == train.hf_repo == ns["HF_REPO"]
             assert train.sleep and train.sleep_variants == FINAL_HEADS and train.full_run and train.epochs == 40
             assert (train.hf_repo != "") == mirror and ns["NEEDS_RESUME"] == (run == "cifar_infssm_sleep_s0")
+
+
+# ---------------------------------------------------------------- 2026-12-22: SLCA-style head and joint training
+
+SLCA_NB = os.path.join(INF_SSM_DIR, "../../notebooks/kaggle/2026-12-22_slca_and_joint_runs.ipynb")
+
+
+def test_slca_and_joint_notebook_presets(monkeypatch):
+    """The command of every RUN, as the notebook's run cell builds it."""
+    import json
+    with open(SLCA_NB, encoding="utf-8") as f:
+        run_cell = next(c for c in ("".join(c["source"]) for c in json.load(f)["cells"]) if "Popen" in c)
+    build = run_cell[:run_cell.index('print(" ".join(cmd))')]
+    ns = {}
+    exec(_config_cell(SLCA_NB), ns)
+    names = set()
+    for run in ns["PRESETS"]:
+        c = {"PY": "python", "DATA": "/data"}
+        exec(_config_cell(SLCA_NB).replace('RUN = "inr_slca_s0"', f'RUN = "{run}"'), c)
+        exec(build, c)
+        monkeypatch.setattr(sys, "argv", c["cmd"][c["cmd"].index("train_eval.py"):])
+        args = train_eval.get_args()
+        names.add(train_eval.run_name(args))
+        assert args.full_run and args.finetune == "vim_small_in1k" and args.optim == "mamba_cl" and not args.hf_repo
+        assert args.batch_size == 128 and args.lr == 2e-4 and train_eval.uses_null_space(args)
+        if "slca" in run:
+            # the settings of the final ImageNet-R runs, with other heads and another tag
+            ref, _, _ = _preset(monkeypatch, FINAL_NB, "inr_s100")
+            same = set(vars(args)) - {"seed", "run_tag", "sleep_variants", "hf_repo", "ckpt_dir", "data_root", "use_wandb",
+                                      "wandb_project", "progress_interval", "workers", "data_parallel", "micro_batch"}
+            assert {k: getattr(args, k) for k in same} == {k: getattr(ref, k) for k in same}
+            assert args.sleep_variants == ["class_lowrank", "class_lowrank_ldc", "class_full"]
+        else:
+            assert args.num_tasks == 1 and args.n_classes_per_task == args.nb_classes and not args.sleep
+            assert args.epochs == (20 if args.dataset == "cifar100" else 40)
+    assert len(names) == 5 and all(n.endswith(("_slca", "_joint")) for n in names)
+
+
+def test_joint_accuracy_is_the_mean_over_class_groups():
+    """Unequal groups: AA weighs the groups equally, acc weighs the images equally."""
+    class Labels(Dataset):
+        y = [0] * 6 + [1] * 2 + [2] + [3]
+
+        def set_task(self, t):
+            assert t == 0
+
+        def __len__(self):
+            return len(self.y)
+
+        def __getitem__(self, i):
+            return torch.tensor([float(self.y[i])]), self.y[i]
+
+    class Net(torch.nn.Module):
+        def forward(self, x):  # right on classes 0, 1 and 2, wrong on class 3
+            return torch.nn.functional.one_hot(x[:, 0].long().clamp(max=2), 4).float()
+
+    R = make_run()
+    R.args.num_tasks, R.args.n_classes_per_task = 1, N_CLASSES
+    out = train_eval.joint_accuracy(R, Net(), _loader(Labels()), groups=2)
+    assert out["group_acc"] == [1.0, 0.5] and out["AA"] == 0.75 and out["acc"] == pytest.approx(0.9)
