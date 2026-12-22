@@ -9,7 +9,7 @@
 \section{Summary of the Research}
 \label{sec:summary}
 
-This thesis looked at class-incremental learning with Vision Mamba, for a robot that must learn new classes without keeping old images. We ran the two existing Mamba methods, Mamba-CL and Inf-SSM, on the same backbone, and found that Mamba-CL's backbone keeps its features well while its shared classifier forgets. We then built HippoCortex, which adds a short sleep phase after each task. The sleep phase replays synthetic features drawn from small per-class traces into a copy of the classifier, and a linear drift map keeps the traces in step with the changing backbone. Because the sleep phase leaves the learner alone, we could also add it to Inf-SSM unchanged.
+This thesis looked at class-incremental learning with Vision Mamba, for a robot that must learn new classes without keeping old images. We ran the two existing Mamba methods, Mamba-CL and Inf-SSM, on the same backbone, and found that Mamba-CL's features still separate the classes inside each task well, while its shared classifier favours the newest ones. We then built HippoCortex, which adds a short sleep phase after each task. The sleep phase replays synthetic features drawn from small per-class traces into a copy of the classifier, and a linear drift map keeps the traces in step with the changing backbone. Because the sleep phase leaves the learner alone, we could also add it to Inf-SSM unchanged.
 
 The work changed direction twice, and both changes came from the numbers. Our proposed design, one Gaussian per task with a CVAE generator, did worse than no replay, which moved us to per-class traces. Oracle runs then showed that the traces were good enough and that drift was the main problem, which led to the drift map. Adding sleep to Inf-SSM finally showed when that map matters: little with a learner that protects its features, a great deal with one that does not.
 
@@ -17,10 +17,10 @@ The work changed direction twice, and both changes came from the numbers. Our pr
 \label{sec:contributions}
 
 \begin{enumerate}
-    \item \textbf{The classifier, not the backbone, forgets.} On CIFAR-100 in ten tasks, in Inf-SSM's training setup, Mamba-CL keeps 96.5\% accuracy when told the task but reaches only 62.3\% when not told.
+    \item \textbf{Much of the forgetting is in the classifier.} On CIFAR-100 in ten tasks, in Inf-SSM's training setup, Mamba-CL keeps 96.5\% accuracy when told the task but reaches only 62.3\% when not told, and retraining only the classifier wins back 12.4 points.
     \item \textbf{Small class traces are enough.} A mean and 16 main directions per class, 27.7\,KB each, replay almost as well as all real features, at about 1/28 of the memory and with no images.
     \item \textbf{Sleep is a plug-in that helps both learners.} With Mamba-CL, HippoCortex raised AA from 62.3\% to 74.7\% on CIFAR-100 (three seeds), from 80.0\% to 83.7\% in Mamba-CL's own setup, from 68.8\% to 73.1\% on ImageNet-R and from 72.3\% to 87.9\% on Caltech-256 (one seed). Added unchanged to Inf-SSM on ImageNet-R, it raised AA from 32.0\% to 56.6\% within the same runs and cut forgetting from 49.6 to 15.0 points. Our separate Inf-SSM runs without sleep reach 38.7\%, so the gain over those is 17.9 points.
-    \item \textbf{The value of the drift map grows with drift.} With Mamba-CL, stale traces give almost all the accuracy and the map mainly halves forgetting (34.4 to 10.8 points on CIFAR-100, 13.5 to 2.7 on ImageNet-R). Without the projection the map adds 9.2 points, and with Inf-SSM stale traces do harm while the map adds 33.4.
+    \item \textbf{The value of the drift map grows with drift.} With Mamba-CL, stale traces give almost all the accuracy and the map mainly lowers FM further, from 21.8 to 10.8 points on CIFAR-100 and from 10.8 to 2.7 on ImageNet-R. About two thirds of that drop comes from new tasks starting lower; old tasks end 4.0 and about 2 points higher. Without the projection the map adds 9.2 points, and with Inf-SSM stale traces do harm while the map adds 33.4.
     \item \textbf{The drift map has a cost.} It weakens the newest task (58\% after ten tasks on CIFAR-100, 23\% after twenty, 59\% with Inf-SSM). With small drift it also makes old traces too narrow, and on 20 tasks replay without the map ends with higher AA, although the map still gives the lowest forgetting.
     \item \textbf{A frozen backbone is a strong baseline.} On CIFAR-100 a frozen ImageNet Vim-small with the same sleep head comes within 0.7 points of HippoCortex; on ImageNet-R and Caltech-256 continual training pays off clearly.
 \end{enumerate}
@@ -50,7 +50,7 @@ The work changed direction twice, and both changes came from the numbers. Our pr
 \label{sec:limitations}
 
 \begin{itemize}
-    \item \textbf{Newest task.} The drift map trades the newest task for the old ones, with both learners. FM leaves the newest task out, so it hides this cost. On 20 tasks the cost lowers final AA. Neither rescaling the head nor more sleep steps fixed it.
+    \item \textbf{Newest task.} The drift map trades the newest task for the old ones, with both learners. FM leaves the newest task out and rewards a lower start, so it hides this cost. On 20 tasks the cost lowers final AA. Neither rescaling the head nor more sleep steps fixed it.
     \item \textbf{Narrow traces.} With small drift the map, fitted only on the current task's images, shrinks the old traces. It does not truly rebuild where old classes are.
     \item \textbf{Few comparisons.} We compared with the two Mamba methods, a frozen backbone and NCM and FeCAM heads. SLCA \cite{zhang2023slca}, RanPAC \cite{mcdonnell2023ranpac}, LDC, AdaGauss and EFC were not run on Vim-small.
     \item \textbf{One backbone, some single-seed runs.} All results use Vim-small, and Inf-SSM with sleep was run on ImageNet-R only. Caltech-256, the 20-task runs, the run without projection and the oracle run use one seed, and all CIFAR-100 seeds share one class order.
@@ -77,7 +77,7 @@ The work changed direction twice, and both changes came from the numbers. Our pr
     \item \textbf{Keep statistics per class, not per task.} One summary per task loses the class structure the classifier needs.
     \item \textbf{Test against oracles.} Replaying real features, old and current, shows quickly whether to improve the memory or to correct drift.
     \item \textbf{Measure drift before choosing drift correction.} With a learner that protects its features, stale class statistics are almost as good for accuracy. With one that trains all weights, correcting drift is essential.
-    \item \textbf{Report the newest task and a frozen baseline.} FM hides a weak newest task, and a frozen pre-trained backbone can come close on easy data.
+    \item \textbf{Report the newest task and a frozen baseline.} FM hides a weak newest task, so give the final accuracy on old tasks next to it, and a frozen pre-trained backbone can come close on easy data.
 \end{itemize}
 
 \section{Concluding Remarks}

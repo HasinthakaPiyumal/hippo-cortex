@@ -38,7 +38,7 @@ We started by running Mamba-CL on CIFAR-100 split into ten tasks, in the trainin
     \label{fig:til_cil}
 \end{figure}
 
-A high TIL means the features still separate the classes inside each task. The model has not forgotten what the classes look like. What it gets wrong is the choice \emph{between} tasks, and that choice is made by the last layer, the classifier (also called the head). The head is trained only on the current task's classes, so after each task its weights favour the newest classes and the old ones lose out. So the forgetting we need to fix is mainly in the head, not in the backbone. This also means the fix can be a plug-in: a method that only retrains the head can be added to any continual learner without changing how that learner trains.
+A high TIL means the features still separate the classes inside each task. What the model mostly gets wrong is the choice \emph{between} tasks, and that choice is made by the last layer, the classifier (also called the head). The head is trained only on the current task's classes, so after each task its weights favour the newest classes and the old ones lose out. TIL is an easier test than CIL, since the model picks among 10 classes instead of 100, so a high TIL alone does not prove that the backbone lost nothing. Chapter~\ref{chap:results} tests this by retraining only the head, which wins back 12.4 points. This also means the fix can be a plug-in: a method that only retrains the head can be added to any continual learner without changing how that learner trains.
 
 This problem has to be solved under three limits that come from the robot:
 \begin{enumerate}
@@ -78,7 +78,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \begin{itemize}
     \item \textbf{Setting:} class-incremental learning with clear task boundaries during training and no task label at test time.
     \item \textbf{Model:} Vision Mamba small (Vim-small) \cite{zhuVisionMambaEfficient2024}, starting from ImageNet weights. Its features have 384 numbers.
-    \item \textbf{Data:} CIFAR-100 in 10 and 20 tasks, ImageNet-R \cite{hendrycksManyFacesRobustness2021} in 10 and 20 tasks, and Caltech-256 in 10 tasks.
+    \item \textbf{Data:} CIFAR-100 \cite{krizhevsky2009cifar} in 10 and 20 tasks, ImageNet-R \cite{hendrycksManyFacesRobustness2021} in 10 and 20 tasks, and Caltech-256 \cite{griffin2007caltech} in 10 tasks.
     \item \textbf{Learners:} Mamba-CL in two training setups, and Inf-SSM, each with and without the sleep phase.
     \item \textbf{Hardware:} all runs used two NVIDIA T4 GPUs on Kaggle. A 10-task CIFAR-100 run takes about 12 hours.
 \end{itemize}
@@ -99,7 +99,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \label{sec:significance}
 
 \begin{itemize}
-    \item \textbf{A clear diagnosis.} We show, with numbers, that a Mamba continual learner keeps its features but loses its classifier. This tells future work where to look.
+    \item \textbf{A clear diagnosis.} We show, with numbers, that much of the accuracy a Mamba continual learner loses can be won back by retraining only its classifier. This tells future work where to look.
     \item \textbf{A low-cost plug-in fix.} The sleep phase needs 2.8\,MB for 100 classes, stores no images, and takes under a minute per task. It does not change how the backbone is trained, and it improved both Mamba methods.
     \item \textbf{When to correct drift.} The value of the drift map grows with how far the backbone drifts: small with Mamba-CL, essential with Inf-SSM. This tells practitioners when drift correction is worth its cost.
     \item \textbf{Known limits.} We also show where the method falls short: the newest task gets weaker, on long sequences the drift map stops helping, and on CIFAR-100 a frozen backbone with the same sleep phase comes close. These results point to the next steps.

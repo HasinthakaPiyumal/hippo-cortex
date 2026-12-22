@@ -143,9 +143,9 @@ Algorithm~\ref{alg:hippocortex} puts the steps together.
 
 \subsection{Datasets}
 \begin{itemize}
-    \item \textbf{CIFAR-100:} 100 classes of small natural images. Split into 10 tasks of 10 classes, and also into 20 tasks of 5 classes, in the standard class order.
+    \item \textbf{CIFAR-100} \cite{krizhevsky2009cifar}: 100 classes of small natural images. Split into 10 tasks of 10 classes, and also into 20 tasks of 5 classes, in the standard class order.
     \item \textbf{ImageNet-R} \cite{hendrycksManyFacesRobustness2021}: 200 ImageNet classes drawn as art, cartoons, sketches, toys and similar renditions. Split into 10 tasks of 20 classes and 20 tasks of 10, with 80\% of the images for training and 20\% for testing.
-    \item \textbf{Caltech-256:} object photographs; we use 250 classes in 10 tasks of 25, split 80/20 in the same way, with one seed.
+    \item \textbf{Caltech-256} \cite{griffin2007caltech}: object photographs; we use 250 classes in 10 tasks of 25, split 80/20 in the same way, with one seed.
 \end{itemize}
 All images are resized to $224 \times 224$ pixels.
 
@@ -153,7 +153,7 @@ All images are resized to $224 \times 224$ pixels.
 Mamba-CL and Inf-SSM use different training recipes, so we tested in both:
 \begin{itemize}
     \item \textbf{Inf-SSM's setup} (our main one): one head shared by all tasks, RandAugment, mixup, CutMix and random erasing, batch size 128, and the best epoch picked on a held-out 10\% of the training images. As in Inf-SSM's code, the epoch is picked by the accuracy on the newest task's held-out images, predicting over all seen classes. This rule looks only at the newest classes, so it favours epochs that suit them, which may make the plain head look worse than a fixed epoch would. We add Mamba-CL's projection and optimiser to this loop and remove the weight decay of the head, which would otherwise erase the rows of old classes.
-    \item \textbf{Mamba-CL's own setup}: the authors' code and recipe, with AutoAugment, batch size 200 and the model after the last epoch. This code keeps one head per task and joins them at test time, but each is trained the same way as our shared head, so it is still class-incremental. The authors' script starts from De-focus Mamba-Large weights pre-trained on ImageNet-21k and trains 50 passes per task; we use the ImageNet Vim-small and 40 passes. This setting is therefore the authors' recipe on our backbone, not their published configuration.
+    \item \textbf{Mamba-CL's own setup}: the authors' code and recipe, with AutoAugment, batch size 200 and the model after the last epoch. This code keeps one head per task and joins them at test time, but each is trained the same way as our shared head, so it is still class-incremental. The authors' script starts from De-focus Mamba-Large \cite{taoLearning1DCausal} weights pre-trained on ImageNet-21k and trains 50 passes per task; we use the ImageNet Vim-small and 40 passes. This setting is therefore the authors' recipe on our backbone, not their published configuration.
 \end{itemize}
 Both train for 40 epochs per task and start from the ImageNet-trained Vim-small, and every run trains task 1 itself. Accuracies can be compared within a setup, not between setups; we have not isolated which part of the recipe causes the gap between them.
 
