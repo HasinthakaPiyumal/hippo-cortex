@@ -9,67 +9,65 @@
 \section{Background}
 \label{sec:background}
 
-Deep neural networks excel at learning complex representations from large, stationary datasets. However, when these networks are deployed in real-world scenarios where data arrives sequentially as a stream of tasks, they face a fundamental challenge known as catastrophic forgetting \cite{kirkpatrickOvercomingCatastrophicForgetting2017}. Because standard gradient descent optimization assumes independent and identically distributed (i.i.d.) data, training a model on new information alters the weights that encode previously acquired knowledge, leading to a rapid and often complete loss of performance on older tasks. This tension between integrating new information and preserving past knowledge is known as the stability-plasticity dilemma \cite{langeContinualLearningSurvey2021}.
+A neural network is usually trained once, on a fixed dataset, and then used. A robot in the field does not work like that. Over its lifetime it meets new object types, new places and new tasks. It cannot keep every image it has seen, because storage is limited and the images may be private. It also cannot retrain from scratch each time, because its on-board computer is small. What we want is a model that learns new things as they come and still remembers the old ones. This is called \emph{continual learning} (CL) \cite{langeContinualLearningSurvey2021,wangComprehensiveSurveyContinual2024}.
 
-To mitigate catastrophic forgetting, three main families of continual learning techniques have emerged: parameter regularization, parameter isolation, and memory-based replay. Regularization-based methods, such as Elastic Weight Consolidation (EWC) \cite{kirkpatrickOvercomingCatastrophicForgetting2017}, penalize updates to weights that are deemed critical to past tasks. Parameter isolation methods allocate separate sub-networks or weights for different tasks, which can lead to parameter growth as the task stream increases. Replay-based approaches, such as Deep Generative Replay (DGR) \cite{shinContinualLearningDeep2017}, maintain or generate past data to interleave with new-task training. While effective, replaying raw high-resolution inputs in pixel space requires substantial memory and compute resources, making it impractical for resource-constrained edge devices like robotics.
+The main problem in continual learning is \emph{catastrophic forgetting} \cite{kirkpatrickOvercomingCatastrophicForgetting2017}. When a network is trained on new data, its weights move to fit that data, and it often loses most of what it knew before. The model has to stay flexible enough to learn (plasticity) but stable enough to remember (stability), and these two pull in opposite directions.
 
-State Space Models (SSMs), particularly the selective Mamba architecture \cite{guMambaLinearTimeSequence2024}, have recently emerged as an efficient alternative to Transformers for sequence modeling tasks. By using a hardware-aware parallel scan and input-dependent parameterization, Mamba scales linearly with sequence length while achieving high modeling capacity on sequential data. This structured recurrence and computational efficiency make Mamba highly suitable for real-time temporal tracking on resource-constrained robotic platforms. However, adapting SSMs to continual learning remains relatively unexplored, and early approaches like Mamba-CL \cite{chengMambaCLOptimizingSelective2025} and Inf-SSM \cite{leeExemplarFreeContinualLearning2026} exhibit performance degradation when faced with long task sequences.
+In this thesis the data comes as a sequence of \emph{tasks}. Each task brings a new group of classes, for example ten new object types. After each task the model must recognise every class it has seen so far, and at test time it is not told which task an image came from. This setting is called \emph{class-incremental learning} (CIL) \cite{venThreeScenariosContinual2019}, and it is the hardest of the common CL settings.
 
-The mammalian brain addresses the stability-plasticity dilemma through a dual-memory system. The hippocampus acts as a fast-learning encoder that rapidly stores daily experiences. During periods of offline rest or non-REM sleep, the hippocampus fires high-frequency electrical bursts known as sharp wave ripples (SWRs) \cite{buzsakiHippocampalSharpWaveripple2015}. These SWRs replay compressed representations of waking neural trajectories and transfer them to the neocortex for long-term consolidation \cite{buzsakiHippocampalSharpWaveripple2015}. 
+For the model itself we use a \emph{state space model} (SSM). Mamba \cite{guMambaLinearTimeSequence2024} is an SSM whose cost grows only linearly with the length of the input, and Vision Mamba (Vim) \cite{zhuVisionMambaEfficient2024} applies it to images. This makes it a good fit for a robot that has to process long streams of data on limited hardware. Two recent methods adapt Mamba to continual learning: Mamba-CL \cite{chengMambaCLOptimizingSelective2025} and Inf-SSM \cite{leeExemplarFreeContinualLearning2026}. Both store no images.
 
-HippoCortex translates these biological principles into a trainable machine learning architecture by pairing a selective Mamba backbone with a decoupled sleep-wake replay mechanism. Rather than retaining raw, high-dimensional input pixels, the framework records only the low-dimensional statistical summaries (mean and variance) of the final hidden activations for each task, ensuring a constant memory footprint. The interaction between these components across the training phases is illustrated in Figure 1.1.
+Our idea comes from the brain. During the day, the hippocampus quickly records new experiences. During sleep it replays them, in short bursts called sharp-wave ripples, and this replay is thought to move the memories into the neocortex for long-term storage \cite{wilson1994reactivation,buzsakiHippocampalSharpWaveripple2015,mcclelland1995cls}. We give the model a similar \emph{sleep phase} after each task. Figure~\ref{fig:research_framework} shows the full loop, which we call HippoCortex.
 
-\begin{figure}[t]
+\begin{figure}[ht]
     \centering
     \input{chapters/chapter01/figures/research_framework.tex}
-    \caption{System architecture of the HippoCortex Stage 1 framework, depicting the interaction between the Mamba backbone and the biological memory consolidation loop (consisting of the Stats Buffer, CVAE-based SWR Generator, and Null-Space Projector) during the wake and sleep phases.}
+    \caption{The HippoCortex loop. The awake phase learns a new task. Small traces of each class are saved, old traces are moved to match the changed model, and a short sleep phase replays them to retrain a copy of the classifier.}
     \label{fig:research_framework}
 \end{figure}
 
 \section{Problem Statement}
 \label{sec:problem_statement}
 
-Deploying deep learning models on autonomous edge devices (e.g., legged robots) requires lifelong learning to adapt to new environments and tasks. However, existing continual learning methods fail to meet the combined constraints of edge robotics:
-\begin{enumerate}
-    \item \textbf{Raw Data Storage and Privacy:} Rehearsal-based methods (such as iCaRL \cite{venThreeScenariosContinual2019}) maintain a buffer of raw past images. This raises privacy issues in personal environments and consumes storage that grows with the number of tasks.
-    
-    \item \textbf{High Compute Overhead:} Generative replay methods that synthesize raw pixels (like pixel-level DGR \cite{shinContinualLearningDeep2017}) require training heavy generative networks on-device, which drains battery and exceeds the computational budget of edge processors.
-    
-    \item \textbf{Subspace Exhaustion and Decay:} Gradient projection methods, such as GPM \cite{sahaGradientProjectionMemory2021} and Mamba-CL \cite{chengMambaCLOptimizingSelective2025}, update parameters orthogonal to the subspace of past tasks. When the task stream is long (e.g., 20+ tasks), the projection matrix exhausts its available degrees of freedom, restricting the model's plasticity and causing accuracy to decay.
-\end{enumerate}
+We started by reproducing Mamba-CL on CIFAR-100 split into ten tasks. Its result showed us where the real problem is (Figure~\ref{fig:til_cil}). When the model is told which task an image comes from (task-incremental accuracy, TIL), it still classifies 96.5\% of the test images correctly after all ten tasks. When it is not told (class-incremental accuracy, CIL), it gets only 62.3\% right.
 
-No existing method provides exemplar-free, linear-time continual learning that remains stable on long task streams while fitting the computational and memory budget of an on-board edge processor (such as the Jetson Orin NX). HippoCortex addresses this gap by combining compact statistics buffers, latent generative replay, and null-space projection.
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.72\linewidth]{fig_til_cil}
+    \caption{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), mean of three runs. The large gap means that the features still separate the classes, but the classifier cannot choose between tasks.}
+    \label{fig:til_cil}
+\end{figure}
+
+A high TIL means the features still separate the classes inside each task. The model has not forgotten what the classes look like. What it gets wrong is the choice \emph{between} tasks, and that choice is made by the last layer, the classifier (also called the head). The head is trained only on the current task's classes, so after each task its weights favour the newest classes and the old ones lose out. So the forgetting we need to fix is mainly in the head, not in the backbone. This also means the fix can be a plug-in: a method that only retrains the head can be added to any continual learner without changing how that learner trains.
+
+This problem has to be solved under three limits that come from the robot:
+\begin{enumerate}
+    \item \textbf{No stored images.} Old images cannot be kept, for memory and privacy reasons.
+    \item \textbf{Small memory.} Whatever we keep instead must be small, a few megabytes.
+    \item \textbf{Little extra compute.} The fix should cost far less than training itself.
+\end{enumerate}
 
 \section{Research Objectives}
 \label{sec:objectives}
 
-The primary goal of this research is to develop, evaluate, and deploy a biologically-inspired continual learning framework that achieves high accuracy retention on long task streams with a constant memory footprint. The specific objectives are:
-
+The aim of this research is to reduce class-incremental forgetting in a Mamba-based continual learner without storing images. The objectives are:
 \begin{enumerate}
-    \item \textbf{O1: Compact Statistics Buffer:} Design a per-task statistics memory that stores only the mean and variance of Mamba's final hidden states, keeping the storage cost constant relative to task count.
-    
-    \item \textbf{O2: SWR Generator:} Implement a lightweight Conditional Variational Autoencoder (CVAE) that learns to reconstruct synthetic past hidden states using stored statistics and task conditions.
-    
-    \item \textbf{O3: Null-Space Gradient Projector:} Integrate an orthogonal gradient projection mechanism that constrains parameter updates during consolidation to prevent interference with prior tasks.
-    
-    \item \textbf{O4: Stage 1 Validation:} Evaluate the core algorithm on Split-CIFAR100 and ImageNet-R \cite{hendrycksManyFacesRobustness2021} benchmarks, aiming to outperform Mamba-CL and Inf-SSM.
-    
-    \item \textbf{O5: Embodied Extension:} Deploy a hybrid Mamba-Transformer stack on a physical Unitree Go2 Edu quadruped robot to validate adaptation under a real-world task curriculum.
+    \item \textbf{O1:} Reproduce Mamba-CL and Inf-SSM with Vision Mamba, and find out where their forgetting comes from.
+    \item \textbf{O2:} Design a small per-class memory (a ``trace'') that can stand in for the stored features of a class.
+    \item \textbf{O3:} Build a sleep phase that replays these traces to retrain the classifier after each task.
+    \item \textbf{O4:} Keep the traces up to date as the backbone keeps changing.
+    \item \textbf{O5:} Test the method on CIFAR-100, ImageNet-R and Caltech-256, in both methods' training setups, over several random seeds and on longer task sequences, and add it to a second learner, Inf-SSM, to check that it works as a plug-in.
+    \item \textbf{O6 (Stage 2):} Prepare the method for the Unitree Go2 Edu robot and its Jetson Orin NX computer.
 \end{enumerate}
 
 \section{Research Questions}
 \label{sec:research_questions}
 
-This research aims to answer the following research questions:
-
 \begin{enumerate}
-    \item \textbf{RQ1:} Can a per-task (mean, variance) summary of internal features replace raw-input replay buffers without sacrificing classification accuracy on long task streams?
-    
-    \item \textbf{RQ2:} Can a Conditional VAE generate compressed hidden states realistic enough to support training downstream classifiers without significant performance drop?
-    
-    \item \textbf{RQ3:} Does the integration of null-space gradient projection with generative latent replay mitigate catastrophic forgetting better than either method alone over long sequential tasks?
-    
-    \item \textbf{RQ4:} Can the combined HippoCortex model meet the real-time inference latency (sub-50 ms per frame) and memory constraints of a physical Jetson Orin NX edge processor?
+    \item \textbf{RQ1:} In a Mamba continual learner, is forgetting mainly in the backbone or in the classifier?
+    \item \textbf{RQ2:} Can a small summary of each class, with no images, replace stored features for retraining the classifier?
+    \item \textbf{RQ3:} What limits this replay, can a simple linear map fix it, and when is that map worth using?
+    \item \textbf{RQ4:} Do the gains hold across datasets, training setups, longer task sequences and other continual learners?
 \end{enumerate}
 
 \section{Scope and Limitations}
@@ -78,65 +76,37 @@ This research aims to answer the following research questions:
 \subsection{Scope}
 \label{subsec:scope}
 
-The scope of this study is bounded by the following parameters:
 \begin{itemize}
-    \item \textbf{Continual Learning Paradigm:} Focuses on class-incremental learning (CIL) \cite{venThreeScenariosContinual2019} where task boundaries are clear during training but task identities are unknown during inference.
-    
-    \item \textbf{Model Backbone:} Targets 1D sequence modeling with Mamba 1.0 \cite{guMambaLinearTimeSequence2024} (specifically \code{mamba-ssm} v1.2.2, model dimension 128, depth 48).
-    
-    \item \textbf{Benchmarks:} Evaluated on Split-CIFAR100 \cite{venThreeScenariosContinual2019} (10-task and 20-task streams) and ImageNet-R \cite{hendrycksManyFacesRobustness2021} (style/rendition shifts) benchmarks.
-    
-    \item \textbf{Computational Platform:} Baseline training is run on a Thunder Compute instance with an NVIDIA A6000 GPU (48GB VRAM), 32GB RAM, and 4 vCPUs. Reproducing the Mamba-CL baseline on 10-task Split-CIFAR100 takes approximately 16.8 hours.
+    \item \textbf{Setting:} class-incremental learning with clear task boundaries during training and no task label at test time.
+    \item \textbf{Model:} Vision Mamba small (Vim-small) \cite{zhuVisionMambaEfficient2024}, starting from ImageNet weights. Its features have 384 numbers.
+    \item \textbf{Data:} CIFAR-100 in 10 and 20 tasks, ImageNet-R \cite{hendrycksManyFacesRobustness2021} in 10 and 20 tasks, and Caltech-256 in 10 tasks.
+    \item \textbf{Learners:} Mamba-CL in two training setups, and Inf-SSM, each with and without the sleep phase.
+    \item \textbf{Hardware:} all runs used two NVIDIA T4 GPUs on Kaggle. A 10-task CIFAR-100 run takes about 12 hours.
 \end{itemize}
 
 \subsection{Limitations}
 \label{subsec:limitations}
 
-The following limitations apply to this research:
 \begin{itemize}
-    \item \textbf{Mamba 2.0 Compatibility:} The current Stage 1 null-space projection implementation relies on Mamba 1.0 parameter names and projection shapes, making it incompatible with the newer Mamba 2.0 / SSD block architecture without major re-engineering.
-    
-    \item \textbf{Latent Feature Dependency:} Generative replay is confined to the output of the final SSM layer; statistical representation of earlier intermediate layers is not captured.
-    
-    \item \textbf{Simulation to Real Gap:} Initial curriculum validation is conducted in Mujoco and Isaac Sim, which may introduce sim-to-real transfer challenges during physical robot deployment.
+    \item We compare with the two Mamba methods, a frozen backbone and simple class-statistics heads (NCM, FeCAM). SLCA \cite{zhang2023slca}, RanPAC \cite{mcdonnell2023ranpac}, LDC, AdaGauss and EFC were not run on the same backbone.
+    \item Only one backbone (Vim-small) was used, and sleep was added to Inf-SSM on ImageNet-R only.
+    \item The Caltech-256 runs, the 20-task runs, the run without null-space projection and some diagnostic runs use one seed, and all CIFAR-100 seeds share one class order.
+    \item We store per-class feature statistics. Inf-SSM's own setting is stricter and does not allow this.
+    \item The best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. We did not test a fixed epoch.
+    \item The method has not yet been run on the robot or the Jetson computer. This is Stage 2 of the project.
 \end{itemize}
 
 \section{Significance of the Study}
 \label{sec:significance}
 
-This research introduces a novel paradigm by shifting generative replay from pixel-space to compressed hidden-state space, combining it with null-space projection. The significance of this study is threefold:
 \begin{itemize}
-    \item \textbf{Theoretical Contribution:} Provides the first formal integration of latent generative replay and gradient orthogonal projection on a linear-time selective SSM backbone.
-    
-    \item \textbf{Resource Efficiency:} Eliminates raw data storage completely, maintaining a constant memory footprint that enables long-term lifelong learning on edge hardware.
-    
-    \item \textbf{Embodied Validation:} Validates continual learning not just on static databases, but on a physical quadruped robot performing sequential tasks, connecting theoretical continual learning with practical robotic applications.
+    \item \textbf{A clear diagnosis.} We show, with numbers, that a Mamba continual learner keeps its features but loses its classifier. This tells future work where to look.
+    \item \textbf{A cheap plug-in fix.} The sleep phase needs 2.8\,MB for 100 classes, stores no images, and takes under a minute per task. It does not change how the backbone is trained, and it improved both Mamba methods.
+    \item \textbf{When to correct drift.} The value of the drift map grows with how far the backbone drifts: small with Mamba-CL, essential with Inf-SSM. This tells practitioners when drift correction is worth its cost.
+    \item \textbf{Honest limits.} We also show where the method falls short: the newest task gets weaker, on long sequences the drift map stops helping, and on CIFAR-100 a frozen backbone with the same sleep phase comes close. These results point to the next steps.
 \end{itemize}
-
-\section{Research Progress and Experimental Environment}
-\label{sec:progress}
-
-To establish baselines for evaluation, preliminary work has been conducted on reproducing existing state-of-the-art State Space Model continual learning frameworks. This baseline training was executed on a cloud-based GPU instance provided by Thunder Compute, utilizing the following hardware configuration:
-\begin{itemize}
-    \item \textbf{Graphics Processor:} NVIDIA A6000 GPU with 48 GB VRAM
-    \item \textbf{System Memory:} 32 GB RAM
-    \item \textbf{Processor:} 4 vCPUs
-    \item \textbf{Storage:} 100 GB Cloud Disk Space
-\end{itemize}
-
-Under this hardware environment, a baseline reproduction of the Mamba-CL algorithm was carried out. Specifically, the model was trained on the Split-CIFAR100 dataset partitioned into 10 sequential tasks (10 classes per task). Due to the sequential scan computations of the selective SSM layer over the task boundaries, this baseline run required approximately 16 hours of wall-clock time to complete. 
-
-At this stage, no experimental evaluations have been conducted for the proposed HippoCortex framework itself. The implementation of the compact statistics buffer, the CVAE-based SWR generator, and the null-space projection module is currently in progress, and their quantitative comparison against EWC, DGR, Mamba-CL, and Inf-SSM baselines remains future work.
 
 \section{Thesis Organization}
 \label{sec:organization}
 
-This thesis is structured as follows:
-
-\textbf{Chapter 2: Literature Review} explores the theoretical foundations of continual learning, surveys state-space modeling architectures, and critically analyzes existing works in gradient projection and generative replay.
-
-\textbf{Chapter 3: Methodology} details the system architecture of HippoCortex, explaining the mathematical formulations behind the stats buffer, the SWR CVAE generator, the null-space gradient projection, and the dual-phase training loop.
-
-\textbf{Chapter 4: Results and Analysis} presents the experimental findings on Split-CIFAR100 and ImageNet-R \cite{hendrycksManyFacesRobustness2021}, provides ablation studies, and analyzes the latency and memory profiles of the physical robot deployment.
-
-\textbf{Chapter 5: Conclusion} summarizes the research findings, highlights key contributions, addresses limitations, and outlines directions for future work in hybrid Mamba-Transformer stacks.
+\textbf{Chapter 2} explains the background: continual learning, state space models, null-space training, feature replay and drift compensation. \textbf{Chapter 3} describes HippoCortex and how we tested it. \textbf{Chapter 4} gives the results and looks at why the method works and where it fails. \textbf{Chapter 5} sums up the findings and the future work.

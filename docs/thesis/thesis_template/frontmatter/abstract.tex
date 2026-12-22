@@ -1,33 +1,19 @@
 %% frontmatter/abstract.tex
-%% ============================================================================
-%% ABSTRACT - A concise summary of your entire thesis
-%% ============================================================================
-%%
-%% STRUCTURE (follow this order):
-%% 1. Background/Context (1-2 sentences) - Why is this topic important?
-%% 2. Problem Statement (1-2 sentences) - What problem are you solving?
-%% 3. Methodology (2-3 sentences) - How did you approach the problem?
-%% 4. Key Results (2-3 sentences) - What did you find?
-%% 5. Conclusions (1-2 sentences) - What do the results mean?
-%% 6. Keywords (5-8 relevant terms)
-%%
-%% TIPS:
-%% - Keep it between 150-300 words
-%% - Write in past tense for completed work
-%% - Avoid citations, abbreviations, and jargon
-%% - Make it self-contained (reader should understand without reading thesis)
-%%
 
 \begin{abstract}
 
-Continual learning is essential for deploying autonomous agents in dynamic environments, yet standard deep learning architectures suffer from catastrophic forgetting when learning tasks sequentially. Conventional approaches typically require storing raw historical data, which introduces privacy and storage constraints, or rely on parameter-regularization techniques that inherently restrict network plasticity. Inspired by the mammalian brain's memory consolidation mechanism, this thesis introduces HippoCortex, a biologically grounded, exemplar-free continual learning framework built on selective State Space Models (SSMs). 
+A robot that works in the real world keeps meeting new kinds of objects. It cannot store every image it has seen, and it cannot retrain from scratch on its small on-board computer. It has to learn new classes one group at a time without forgetting the old ones. This is called continual learning, and the hard version of it, where the model is never told which group a test image belongs to, is called class-incremental learning.
 
-HippoCortex mimics the hippocampal dual-memory consolidation process by pairing a selective Mamba backbone with a generative sleep-wake replay system. Instead of saving raw input images, the framework stores only the compact first- and second-order statistics ($\mu$, $\sigma^2$) of internal activations for each task. During consolidation, a task-conditioned Conditional Variational Autoencoder (CVAE) acts as a sharp wave ripple generator, sampling synthetic past hidden states from these statistics. To prevent interference between new learning and replayed memories, parameter updates are filtered through a null-space projector that constrains gradient steps to directions orthogonal to the feature subspaces of previous tasks. 
+We studied this problem with Vision Mamba, a state space model that is cheap to run on long inputs. We first reproduced two recent continual learning methods for Mamba, Mamba-CL and Inf-SSM. Mamba-CL keeps its features almost perfectly: when told the group, it still gets 96.5\% of CIFAR-100 right after ten groups. Without that help it gets only 62.3\%. Most of the forgetting is in the last layer, the classifier.
 
-We evaluate HippoCortex on challenging class-incremental benchmarks, including Split-CIFAR100 (configured as both 10-task and 20-task streams) and ImageNet-R. The proposed framework demonstrates superior stability-plasticity trade-offs, outperforming state-of-the-art SSM-based baselines like Mamba-CL and Inf-SSM in accuracy while maintaining a constant memory footprint per task. These findings validate the viability of leveraging biological memory consolidation principles to enable resource-efficient, lifelong learning in edge-device robotics.
+Our method, HippoCortex, adds a short ``sleep phase'' after each group, inspired by how the brain replays memories during sleep. For every class we keep a small summary of its features, a mean and the 16 main directions of its spread, which takes 2.8\,MB for 100 classes and no images. During sleep we draw fake features from these summaries and use them to retrain a copy of the classifier on all classes seen so far. The sleep phase does not change how the model itself is trained, so it can be added to an existing method. Because the model keeps learning, the summaries go out of date, so we also fit a simple linear map, the drift map, that moves each summary to where its class now sits.
+
+On CIFAR-100 in ten groups, averaged over three runs, adding sleep to Mamba-CL raised final accuracy from 62.3\% to 74.7\% and cut forgetting from 34.4 to 10.8 points. With Mamba-CL's own training settings, accuracy rose from 80.0\% to 83.7\%, on ImageNet-R from 68.8\% to 73.1\%, and on Caltech-256 (one run) from 72.3\% to 87.9\%. Added unchanged to Inf-SSM on ImageNet-R, sleep raised its accuracy from 32.0\% to 56.6\% and cut its forgetting from 49.6 to 15.0 points.
+
+How much the drift map matters depends on how far the features move. Mamba-CL protects its features, and there replaying the summaries as stored is almost as accurate; the map mainly halves forgetting. Inf-SSM changes all its weights, and there replay without the map made accuracy worse than no sleep at all, while the map added 33 points. The map also has a cost: with Mamba-CL it makes old summaries too narrow and weakens the newest classes, and with 20 groups replay without the map ended slightly higher. A frozen ImageNet model with the same sleep phase comes within 0.7 points on CIFAR-100, so there sleep mostly repairs the classifier, but on ImageNet-R and Caltech-256 continual training pays off. Protecting the newest classes and running the method on the robot's computer are the next steps.
 
 \vspace{0.5cm}
 
-\textbf{Keywords:} Continual Learning, State Space Models, Mamba, Generative Replay, Null-Space Projection, Brain-Inspired AI, Edge Robotics
+\textbf{Keywords:} Continual Learning, Class-Incremental Learning, State Space Models, Vision Mamba, Feature Replay, Feature Drift, Brain-Inspired Learning
 
 \end{abstract}

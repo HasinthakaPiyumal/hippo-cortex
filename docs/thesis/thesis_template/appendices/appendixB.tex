@@ -1,47 +1,126 @@
 %% appendices/appendixB.tex
-%% ============================================================================
-%% APPENDIX B: SUPPLEMENTARY MATERIALS
-%% ============================================================================
 
-\chapter{Supplementary Materials}
+\chapter{Additional Results}
 \label{app:supplementary}
 
-This appendix contains supplementary materials detailing the model training hyperparameters and edge robotics deployment scripts.
+\section{Accuracy After Each Task}
+\label{sec:app_curves}
 
-\section{Hyperparameter Configurations}
-\label{sec:app_hyperparams}
+Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: average accuracy on all seen classes after each task, CIFAR-100, 10 tasks, Inf-SSM's setup, mean of seeds 0, 10 and 100.
 
-Table~\ref{tab:app_hyperparams} presents the exact hyperparameter values used during the simulation training and baseline reproduction phases of Stage 1.
-
-\begin{table}[ht]
+\begin{table}[H]
     \centering
-    \caption{Model training and regularization hyperparameters.}
-    \label{tab:app_hyperparams}
-    \begin{tabular}{lc}
+    \caption{Average accuracy (\%) after each task, CIFAR-100, 10 tasks.}
+    \label{tab:app_curve}
+    \small
+    \begin{tabular}{lcccccccccc}
         \toprule
-        \textbf{Hyperparameter} & \textbf{Value} \\
+        \textbf{Task} & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
         \midrule
-        \multicolumn{2}{l}{\textit{Mamba Sequence Backbone}} \\
-        Token Dimension ($d_{\text{model}}$) & 128 \\
-        Sequence Length ($T_s$) & 196 \\
-        Mamba Layers & 48 \\
-        Latent State Dimension ($d_{\text{state}}$) & 16 \\
-        \midrule
-        \multicolumn{2}{l}{\textit{Training \& Optimization}} \\
-        Batch Size & 200 \\
-        Epochs per Task & 50 \\
-        Backbone Optimizer & Adam ($\beta_1=0.9, \beta_2=0.999$) \\
-        Backbone Learning Rate & $2 \times 10^{-4}$ \\
-        Classifier Learning Rate & $1 \times 10^{-2}$ \\
-        Weight Decay & $5 \times 10^{-5}$ \\
-        Learning Rate Decay Epochs & 25, 40 (decay factor $0.1$) \\
-        \midrule
-        \multicolumn{2}{l}{\textit{Continual Learning (Mamba-CL \& HippoCortex)}} \\
-        Balance Factor ($\eta$) & $0.90$ (ImageNet-R) / $0.95$ (CIFAR-100) \\
-        Null-Space Variance Threshold & $99\%$ (QR basis selection) \\
-        CVAE Latent Dimension ($z$) & 64 \\
-        SWR Replay Ratio & 0.25 (synthetic vs. new sample ratio) \\
+        Mamba-CL & 98.7 & 90.0 & 82.7 & 80.2 & 73.8 & 69.5 & 69.4 & 67.6 & 66.4 & 62.3 \\
+        Sleep replay only & 98.8 & 91.6 & 85.2 & 83.9 & 81.2 & 79.5 & 79.8 & 77.9 & 77.3 & 74.2 \\
+        Sleep + SDC-style & 98.8 & 93.2 & 86.9 & 84.1 & 80.3 & 77.6 & 76.6 & 75.0 & 73.4 & 70.4 \\
+        HippoCortex & 98.8 & 94.1 & 90.5 & 87.4 & 85.3 & 82.4 & 80.2 & 77.6 & 75.8 & 74.7 \\
         \bottomrule
     \end{tabular}
 \end{table}
 
+\section{Accuracy on Each Task at the End}
+\label{sec:app_lastrow}
+
+\begin{table}[H]
+    \centering
+    \caption{Accuracy (\%) on each task's classes after task 10, CIFAR-100, Inf-SSM's setup, mean of three seeds (numbers behind Figure~\ref{fig:lastrow}).}
+    \label{tab:app_lastrow}
+    \small
+    \begin{tabular}{lcccccccccc}
+        \toprule
+        \textbf{Task} & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
+        \midrule
+        Mamba-CL & 9.6 & 40.6 & 65.8 & 56.9 & 73.2 & 59.8 & 65.2 & 73.6 & 85.6 & 92.7 \\
+        HippoCortex & 54.9 & 69.3 & 83.7 & 73.2 & 83.4 & 78.9 & 80.6 & 80.4 & 84.1 & 58.2 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Trace Width and Position}
+\label{sec:app_trace}
+
+\begin{table}[H]
+    \centering
+    \caption{Stored traces against the real features under the final backbone (CIFAR-100, after task 10, seeds 0 and 10). Medians over each task's 10 classes of the width (trace of the covariance) and of the distance from the stored mean to the true mean.}
+    \label{tab:app_trace}
+    \small
+    \begin{tabular}{lccccc}
+        \toprule
+        & \multicolumn{3}{c}{\textbf{Width}} & \multicolumn{2}{c}{\textbf{Mean distance}} \\
+        \cmidrule(lr){2-4}\cmidrule(l){5-6}
+        \textbf{Task} & True & Stale & Mapped & Stale & Mapped \\
+        \midrule
+        1  & 2.40 & 4.21 & 0.11 & 2.03 & 1.53 \\
+        2  & 4.45 & 4.89 & 0.14 & 1.66 & 1.48 \\
+        3  & 3.77 & 3.58 & 0.18 & 1.37 & 1.60 \\
+        5  & 2.86 & 2.68 & 0.27 & 0.90 & 1.47 \\
+        7  & 3.53 & 3.15 & 0.51 & 0.74 & 1.19 \\
+        9  & 2.27 & 2.12 & 1.08 & 0.37 & 0.83 \\
+        10 & 2.16 & 2.16 & 2.16 & 0.00 & 0.00 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Short Oracle Run}
+\label{sec:app_oracle}
+
+\begin{table}[H]
+    \centering
+    \caption{Short diagnostic run (CIFAR-100, Inf-SSM's setup, seed 0): AA after 2 and 3 tasks, and accuracy on task 1 after 3 tasks (numbers behind Figure~\ref{fig:oracle}).}
+    \label{tab:app_oracle}
+    \small
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Head} & \textbf{AA, 2 tasks} & \textbf{AA, 3 tasks} & \textbf{Task 1, 3 tasks} \\
+        \midrule
+        Mamba-CL & 90.25 & 82.83 & 63.0 \\
+        Sleep replay only & 91.80 & 84.20 & 66.0 \\
+        Sleep + SDC-style & 93.70 & 87.17 & 74.5 \\
+        HippoCortex & 93.50 & 89.90 & 89.0 \\
+        \midrule
+        Real stored features & 91.45 & 83.87 & 64.8 \\
+        Real current features & 94.55 & 92.13 & 91.8 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\section{Statistical Tests}
+\label{sec:app_tests}
+
+Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero.
+
+\begin{table}[H]
+    \centering
+    \caption{Paired $t$-tests over three seeds: mean difference in AA and FM (points) and its $p$-value.}
+    \label{tab:app_tests}
+    \footnotesize
+    \setlength{\tabcolsep}{4pt}
+    \begin{tabular}{llcc}
+        \toprule
+        \textbf{Setting} & \textbf{Comparison} & \textbf{AA} & \textbf{FM} \\
+        \midrule
+        CIFAR-100, Inf-SSM's setup & map vs plain & $+12.36$ ($p=0.0002$) & -- \\
+         & stale vs plain & $+11.94$ ($p=0.001$) & -- \\
+         & map vs stale & $+0.42$ ($p=0.18$) & $-10.96$ ($p<0.001$) \\
+        \midrule
+        CIFAR-100, Mamba-CL's setup & map vs plain & $+3.72$ ($p=0.0001$) & -- \\
+         & stale vs plain & $+3.36$ ($p=0.008$) & $+1.58$ ($p=0.027$) \\
+         & map vs stale & $+0.36$ ($p=0.37$) & $-3.23$ ($p=0.013$) \\
+        \midrule
+        ImageNet-R, Mamba-CL learner & map vs plain & $+4.30$ ($p=0.045$) & -- \\
+         & stale vs plain & $+3.82$ ($p=0.054$) & -- \\
+         & map vs stale & $+0.48$ ($p=0.053$) & $-8.10$ ($p<0.001$) \\
+        \midrule
+        ImageNet-R, Inf-SSM learner & map vs plain & $+24.60$ ($p=0.007$) & $-34.61$ ($p=0.004$) \\
+         & stale vs plain & $-8.80$ ($p=0.013$) & $+13.16$ ($p=0.005$) \\
+         & map vs stale & $+33.40$ ($p=0.004$) & $-47.77$ ($p=0.003$) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
