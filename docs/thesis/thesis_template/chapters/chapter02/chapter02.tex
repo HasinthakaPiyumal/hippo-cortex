@@ -57,7 +57,7 @@ These methods add a penalty that stops important weights from changing. Elastic 
 Regularisation needs little memory, but in CIL it usually does poorly: it protects weights, while the main problem in CIL is that the classifier cannot compare old and new classes.
 
 \subsection{Replay}
-Replay methods mix data of old tasks into the training of new ones. The simplest kind keeps a buffer of old images (exemplars) \cite{riemer2019learning}. This works well, but our setting does not allow stored images. \emph{Generative replay} trains a generator to produce fake old data instead. Deep Generative Replay \cite{shinContinualLearningDeep2017} generates images, which is expensive and gets worse as the generator itself is retrained. Brain-inspired replay \cite{vandeven2020brain} replays internal features with a conditional variational autoencoder (CVAE) \cite{sohnLearningStructuredOutput2015}, which is much cheaper. Our first design followed this idea; Chapter~\ref{chap:results} shows why we moved away from it.
+Replay methods mix data of old tasks into the training of new ones. The simplest kind keeps a buffer of old images (exemplars) \cite{riemer2019learning}. This works well, but our setting does not allow stored images. \emph{Generative replay} trains a generator to produce synthetic old data instead. Deep Generative Replay \cite{shinContinualLearningDeep2017} generates images, which is expensive and gets worse as the generator itself is retrained. Brain-inspired replay \cite{vandeven2020brain} replays internal features with a conditional variational autoencoder (CVAE) \cite{sohnLearningStructuredOutput2015}, which costs much less. Our first design followed this idea; Chapter~\ref{chap:results} shows why we moved away from it.
 
 \subsection{Correcting the classifier's bias}
 In CIL a shared classifier favours the newest classes, because they are trained while the old ones are absent. Several methods correct this bias directly. LUCIR \cite{hou2019lucir} normalises the head and rebalances it, BiC \cite{wu2019bic} learns a bias correction on held-out data, IL2M \cite{belouadah2019il2m} rescales old-class scores with stored statistics, and weight aligning (WA) \cite{zhao2020wa} scales the head rows of new classes to the size of the old rows. Most of these keep some old images. LwF \cite{li2017lwf} uses distillation instead, and iCaRL \cite{rebuffi2017icarl} classifies with class means. Our sleep phase attacks the same bias by retraining the head on replayed features, and Chapter~\ref{chap:results} compares it with WA.
@@ -140,7 +140,7 @@ Instead of generating images or training a generator, some methods keep simple s
 
 Our sleep phase is closest to SLCA's classifier alignment. We differ in three ways. Our backbone is a Mamba model protected by null-space projection. Our class summaries use only the 16 main directions of the spread instead of the full covariance, which needs far less memory. And we move the summaries when the backbone changes, which is the topic of the next section.
 
-To store a class's spread in a small space we use probabilistic PCA (PPCA) \cite{tipping1999ppca}: keep the top $k$ directions of the covariance and their sizes, plus one leftover variance per feature. Chapter~\ref{chap:methodology} gives the details.
+To store a class's spread in a small space we use probabilistic PCA (PPCA) \cite{tipping1999ppca}: keep the top $k$ directions of the covariance and their sizes, plus one residual variance per feature. Chapter~\ref{chap:methodology} gives the details.
 
 \section{Drift Compensation}
 \label{sec:drift}
@@ -162,6 +162,42 @@ HippoCortex borrows the division of labour, not the biology itself. The awake ph
 
 \section{Research Gap}
 \label{sec:research_gap}
+
+Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in this chapter. Methods that replay class statistics were built for CNNs and vision transformers, the Mamba methods do not retrain the classifier on old classes, and most drift corrections move only the class means.
+
+\begin{table}[ht]
+    \centering
+    \caption[Methods closest to HippoCortex]{Methods closest to HippoCortex, as described in their papers. \emph{Stored}: what is kept for old tasks. \emph{Drift}: how the method handles old classes as the backbone changes. \emph{Classifier}: how old classes are kept in the classifier.}
+    \label{tab:lit_comparison}
+    \footnotesize
+    \renewcommand{\arraystretch}{1.15}
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{3.0cm}}
+        \toprule
+        \textbf{Method} & \textbf{Backbone} & \textbf{Stored} & \textbf{Drift} & \textbf{Classifier} \\
+        \midrule
+        EWC \cite{kirkpatrickOvercomingCatastrophicForgetting2017} & CNN & Old weights and their importance & Weight penalty & Not retrained \\
+        LwF \cite{li2017lwf} & CNN & Previous model & Output distillation & Distillation on new data \\
+        iCaRL \cite{rebuffi2017icarl} & CNN & Exemplar images & Exemplars re-encoded & Nearest exemplar mean \\
+        GPM \cite{sahaGradientProjectionMemory2021} & CNN & Input bases per layer & Gradient projection & One head per task \\
+        BI-R \cite{vandeven2020brain} & CNN & Generator network & Generator retrained & Trained on generated features \\
+        PASS \cite{zhu2021pass} & CNN & Class mean & None & Trained on noisy means \\
+        FeTrIL \cite{petit2023fetril} & CNN, frozen after task 1 & Class mean & None (frozen) & Trained on translated features \\
+        SDC \cite{yu2020sdc} & CNN & Class mean & Mean shift from current data & Nearest class mean \\
+        ADC \cite{goswami2024adc} & CNN & Class mean & Mean shift from adversarial samples & Nearest class mean \\
+        LDC \cite{gomezvilla2024ldc} & CNN & Class mean & Learned map, means only & Nearest class mean \\
+        EFC \cite{magistri2024efc} & CNN & Class mean and covariance & Feature regulariser & Trained on Gaussian samples \\
+        AdaGauss \cite{rypesc2024adagauss} & CNN & Class mean and covariance & Learned adapter, mean and covariance & Bayes classifier \\
+        SLCA \cite{zhang2023slca} & Pre-trained ViT & Class mean and covariance & Slow backbone updates & Trained on Gaussian samples \\
+        FeCAM \cite{goswami2023fecam} & CNN or ViT, frozen & Class mean and covariance & None (frozen) & Mahalanobis distance \\
+        RanPAC \cite{mcdonnell2023ranpac} & Pre-trained ViT, frozen & Statistics after random projection & None (frozen) & Closed-form solution \\
+        Mamba-CL \cite{chengMambaCLOptimizingSelective2025} & Vision Mamba & Input covariances per layer & Null-space projection & Not retrained \\
+        Inf-SSM \cite{leeExemplarFreeContinualLearning2026} & Vision Mamba & Previous model & SSM regulariser & Not retrained \\
+        \midrule
+        \textbf{HippoCortex} & Vision Mamba, any base learner & Rank-16 class traces & Affine map, mean and covariance & Head copy trained on sampled traces \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
 \begin{enumerate}
     \item \textbf{Mamba continual learners protect the backbone but not the classifier.} Mamba-CL and Inf-SSM keep features stable, but neither retrains the shared head on old classes, and CIL accuracy stays far below TIL.

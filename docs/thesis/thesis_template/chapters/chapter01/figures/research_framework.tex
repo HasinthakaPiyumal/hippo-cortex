@@ -9,7 +9,7 @@
 \node[box=blue!8]   (awake) {\textbf{1. Awake}\\Learn the new task's classes with the base learner};
 \node[box=orange!12, right=of awake] (drift) {\textbf{2. Move old traces}\\Linear drift map, fitted on the new images};
 \node[box=gray!10, right=of drift] (trace) {\textbf{3. Save traces}\\Mean + 16 main directions per new class};
-\node[box=orange!22, right=of trace] (sleep) {\textbf{4. Sleep}\\Replay fake features, retrain a copy of the classifier};
+\node[box=orange!22, right=of trace] (sleep) {\textbf{4. Sleep}\\Replay synthetic features, retrain a copy of the classifier};
 \draw[arr] (awake) -- (drift);
 \draw[arr] (drift) -- (trace);
 \draw[arr] (trace) -- (sleep);

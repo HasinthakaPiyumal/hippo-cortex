@@ -9,9 +9,9 @@
 \section{Summary of the Research}
 \label{sec:summary}
 
-This thesis looked at class-incremental learning with Vision Mamba, for a robot that must learn new classes without keeping old images. We ran the two existing Mamba methods, Mamba-CL and Inf-SSM, on the same backbone, and found that Mamba-CL's backbone keeps its features well while its shared classifier forgets. We then built HippoCortex, which adds a short sleep phase after each task. The sleep phase replays fake features drawn from small per-class traces into a copy of the classifier, and a linear drift map keeps the traces in step with the changing backbone. Because the sleep phase leaves the learner alone, we could also add it to Inf-SSM unchanged.
+This thesis looked at class-incremental learning with Vision Mamba, for a robot that must learn new classes without keeping old images. We ran the two existing Mamba methods, Mamba-CL and Inf-SSM, on the same backbone, and found that Mamba-CL's backbone keeps its features well while its shared classifier forgets. We then built HippoCortex, which adds a short sleep phase after each task. The sleep phase replays synthetic features drawn from small per-class traces into a copy of the classifier, and a linear drift map keeps the traces in step with the changing backbone. Because the sleep phase leaves the learner alone, we could also add it to Inf-SSM unchanged.
 
-The work changed direction twice, and both changes came from the numbers. Our proposed design, one Gaussian per task with a CVAE generator, did worse than no replay, which moved us to per-class traces. Oracle runs then showed that the traces were good enough and that drift was the real problem, which led to the drift map. Adding sleep to Inf-SSM finally showed when that map matters: little with a learner that protects its features, a great deal with one that does not.
+The work changed direction twice, and both changes came from the numbers. Our proposed design, one Gaussian per task with a CVAE generator, did worse than no replay, which moved us to per-class traces. Oracle runs then showed that the traces were good enough and that drift was the main problem, which led to the drift map. Adding sleep to Inf-SSM finally showed when that map matters: little with a learner that protects its features, a great deal with one that does not.
 
 \section{Main Findings}
 \label{sec:contributions}
@@ -84,7 +84,7 @@ The work changed direction twice, and both changes came from the numbers. Our pr
 \label{sec:recommendations}
 
 \begin{itemize}
-    \item \textbf{Check TIL before fixing the backbone.} If a continual learner's task-incremental accuracy is high but its class-incremental accuracy is low, the problem is the classifier, and a cheap head-only fix such as sleep replay may be enough.
+    \item \textbf{Check TIL before fixing the backbone.} If a continual learner's task-incremental accuracy is high but its class-incremental accuracy is low, the problem is the classifier, and a low-cost head-only fix such as sleep replay may be enough.
     \item \textbf{Keep statistics per class, not per task.} One summary per task loses the class structure the classifier needs.
     \item \textbf{Test against oracles.} Replaying real features, old and current, shows quickly whether to improve the memory or to correct drift.
     \item \textbf{Measure drift before choosing drift correction.} With a learner that protects its features, stale class statistics are almost as good for accuracy. With one that trains all weights, correcting drift is essential.

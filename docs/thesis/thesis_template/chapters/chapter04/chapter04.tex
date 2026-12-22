@@ -6,9 +6,13 @@
 \chapter{Results and Analysis}
 \label{chap:results}
 
-This chapter follows the order in which the work was done. We first check that our baselines match the published numbers (Section~\ref{sec:res_baselines}) and choose the memory format (Section~\ref{sec:res_trace_choice}). We then give the main results on CIFAR-100 and ImageNet-R, add the sleep phase to Inf-SSM, and compare with a frozen backbone on three datasets (Sections~\ref{sec:res_main}--\ref{sec:res_curve}). The second half asks why the method works, where it fails, and when the drift map is worth using (Sections~\ref{sec:res_heads}--\ref{sec:res_t20}). Unless a table says otherwise, numbers are the mean $\pm$ standard deviation over three seeds.
 
-\section{Reproducing the Baselines}
+This chapter has five parts. Section~\ref{sec:res_setup} checks our baselines against the published numbers and chooses the memory format. Section~\ref{sec:res_results} gives the main results on three datasets, in both training setups and on 20 tasks. Section~\ref{sec:res_drift} adds the sleep phase to learners whose features drift more: Mamba-CL without its projection, and Inf-SSM. Section~\ref{sec:res_analysis} asks why the method works, where it fails and when the drift map is worth using, and Section~\ref{sec:res_cost} gives its cost. Unless a table says otherwise, numbers are the mean $\pm$ standard deviation over three seeds.
+
+\section{Baselines and the Memory Format}
+\label{sec:res_setup}
+
+\subsection{Reproducing the baselines}
 \label{sec:res_baselines}
 
 Before building anything new we needed baselines we could trust (Table~\ref{tab:reported}). We ran Inf-SSM with the authors' code and settings on CIFAR-100 in ten tasks. It reached 23.3\% AA over three seeds, 3.2 points below the $26.5 \pm 3.1$\% the authors report. On ImageNet-R it reached 38.7\%, 5.2 points below their 43.8\%. The likely reason is that we train task 1 from ImageNet weights, while the authors start from their own checkpoint already fine-tuned on task 1. We ran Mamba-CL with the authors' own code and recipe on our backbone. It reached 79.95\% AA and 8.61 points of forgetting; the authors publish no Vim-small number, and their own number with a larger backbone is 78.4\%. We then ported Mamba-CL's projection and optimiser into Inf-SSM's setup so that all methods could be compared on the same data split, head and augmentation. In that setup Mamba-CL reaches 62.3\%. The two recipes differ in several ways (Section~\ref{sec:data_collection}), and we have not isolated which of them causes the gap between 62.3\% and 79.95\%.
@@ -31,7 +35,7 @@ Before building anything new we needed baselines we could trust (Table~\ref{tab:
     \end{tabular}
 \end{table}
 
-\section{Choosing the Memory}
+\subsection{Choosing the memory}
 \label{sec:res_trace_choice}
 
 We chose how to store old classes on a \emph{frozen} backbone, where features never move. This isolates the memory format from drift. Figure~\ref{fig:trace_choice} shows the final accuracy of the sleep head for each option.
@@ -43,11 +47,14 @@ We chose how to store old classes on a \emph{frozen} backbone, where features ne
     \label{fig:trace_choice}
 \end{figure}
 
-Our original design, from the project proposal, kept one mean and variance per \emph{task} and used a conditional VAE to generate features. It reached 42.8\%, which is \emph{worse} than no sleep at all (58.2\%). The reason is simple: a task contains ten classes, and one Gaussian for all of them blurs them together. The head then learns from features that carry no class information. Keeping statistics per \emph{class} fixes this. A diagonal Gaussian per class already gives 68.8\%, and adding the 16 main directions of each class's spread gives 73.2\%. That is only 1.5 points below replaying all real features (74.7\%), at about 1/28 of the memory. Larger ranks help a little (73.9\% at rank 32, 74.3\% at rank 64) but double or quadruple the memory. A per-class CVAE was 6 to 10 points behind the rank-16 trace while needing more memory, so we dropped the generator network and kept the simple linear trace.
+Our original design, from the project proposal, kept one mean and variance per \emph{task} and used a conditional VAE to generate features. It reached 42.8\%, which is \emph{worse} than no sleep at all (58.2\%). The reason is that a task contains ten classes, and one Gaussian for all of them blurs them together. The head then learns from features that carry no class information. Keeping statistics per \emph{class} fixes this. A diagonal Gaussian per class already gives 68.8\%, and adding the 16 main directions of each class's spread gives 73.2\%. That is only 1.5 points below replaying all real features (74.7\%), at about 1/28 of the memory. Larger ranks help a little (73.9\% at rank 32, 74.3\% at rank 64) but double or quadruple the memory. A per-class CVAE was 6 to 10 points behind the rank-16 trace while needing more memory, so we dropped the generator network and kept the simple linear trace.
 
 This was the most important change of direction in the project. The CVAE result told us that the generator was not the part to work on; the class structure of the memory was.
 
-\section{Main Results on CIFAR-100}
+\section{Main Results}
+\label{sec:res_results}
+
+\subsection{CIFAR-100 in Inf-SSM's setup}
 \label{sec:res_main}
 
 Table~\ref{tab:main} and Figure~\ref{fig:main_aa} give the main results in Inf-SSM's setup.
@@ -89,29 +96,19 @@ Mamba-CL reaches 62.3\% AA but 96.5\% TIL. Its features separate the classes ins
 
 The comparison between the sleep variants tells us where the gain comes from. Sleep with stale traces already reaches 74.2\%, so \emph{most of the accuracy gain comes from sleep replay itself}. The drift map adds only 0.4 points of AA, which is not significant ($p=0.18$), but it halves the forgetting (10.8 against 21.8, $p<0.001$) and adds 1.7 points of AIA. It also costs the newest task, which falls from 90.1\% to 58.2\% (Section~\ref{sec:res_stability}). SDC-style shifts, which move only the class means, are worse than not moving the traces at all (70.4\%); moving the mean while keeping the old spread probably puts the replayed classes in the wrong place.
 
-\subsection{Without null-space projection}
-To see whether sleep could replace the projection, we turned the projection off in one run (seed 0), so the backbone drifts freely.
+\subsection{Accuracy after each task}
+\label{sec:res_curve}
 
-\begin{table}[ht]
+\begin{figure}[ht]
     \centering
-    \caption[CIFAR-100 without null-space projection]{CIFAR-100, 10 tasks, Inf-SSM's setup, without null-space projection. One seed.}
-    \label{tab:noproj}
-    \small
-    \begin{tabular}{lcccc}
-        \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{TIL} $\uparrow$ \\
-        \midrule
-        Plain head & 29.89 & 52.98 & 75.18 & 86.28 \\
-        Sleep replay only & 33.45 & 57.91 & 71.38 & \textbf{89.84} \\
-        Sleep + SDC-style & 37.97 & 59.61 & 66.01 & 89.57 \\
-        \textbf{HippoCortex} & \textbf{42.66} & \textbf{66.69} & \textbf{56.34} & 87.83 \\
-        \bottomrule
-    \end{tabular}
-\end{table}
+    \includegraphics[width=0.85\linewidth]{fig_aa_curve}
+    \caption[Average accuracy after each task, CIFAR-100]{Average accuracy on all seen classes after each task (CIFAR-100, 10 tasks, Inf-SSM's setup, mean of three seeds). Shaded bands show one standard deviation.}
+    \label{fig:aa_curve}
+\end{figure}
 
-The plain head falls to 29.9\% and the best sleep head reaches 42.7\% (Table~\ref{tab:noproj}), far below the 74.7\% with projection. So sleep cannot replace the projection; both parts are needed. When the backbone drifts this much, drift correction matters a lot more: stale traces add 3.6 points, SDC-style shifts 8.1, and the drift map 12.8, which is 9.2 points more than stale replay.
+Figure~\ref{fig:aa_curve} shows how accuracy changes along the sequence. All sleep heads stay above Mamba-CL from task 2 on, and the gap grows from 2--4 points after task 2 to 8--12 points after task 10. The drift map is clearly ahead in the first half: 90.5\% against 85.2\% for stale traces after task 3, and 85.2\% against 81.2\% after task 5. In the second half the stale curve catches up, is ahead after tasks 8 and 9, and ends 0.4 points below. SDC-style shifts fall below stale replay from task 5. This pattern, strong early and weaker late, comes back in the longer runs (Section~\ref{sec:res_t20}).
 
-\section{Mamba-CL's Own Setup}
+\subsection{Mamba-CL's own setup}
 \label{sec:res_orig}
 
 Would the gain survive with Mamba-CL's own, stronger recipe? We added the sleep phase to the authors' code (Table~\ref{tab:orig}).
@@ -137,7 +134,7 @@ Would the gain survive with Mamba-CL's own, stronger recipe? We added the sleep 
 
 Mamba-CL starts much higher here, at 80.0\%, and the sleep phase still adds 3.7 points (83.7\%, $p=0.0001$). The gain was 3.7 to 3.8 points on each of the three seeds. Here the drift map matters more for forgetting: stale traces reach a similar AA (83.3\%; the difference is not significant, $p=0.37$) but \emph{increase} forgetting over Mamba-CL (10.2 against 8.6, $p=0.03$). Only with the drift map does sleep improve both accuracy and forgetting (6.96). In this setup every sleep head also raises the newest task over Mamba-CL.
 
-\section{ImageNet-R}
+\subsection{ImageNet-R}
 \label{sec:res_inr}
 
 \begin{table}[ht]
@@ -163,41 +160,9 @@ Mamba-CL starts much higher here, at 80.0\%, and the sleep phase still adds 3.7 
 
 On ImageNet-R (Table~\ref{tab:inr}) HippoCortex again beats both baselines in AA, AIA and forgetting. It reaches 73.1\% AA, 4.3 points above Mamba-CL ($p=0.045$) and 34.5 above Inf-SSM, and cuts forgetting from 13.5 to 2.7 points. It does not win on every metric: the newest task falls to 63.1\%, against 78.4\% for Mamba-CL and 79.4\% with stale traces. The gain in AA is smaller than on CIFAR-100 for two reasons. Mamba-CL forgets much less here to begin with (13.5 against 34.4), and the features are weaker: TIL is only 84--85\%, which limits what any head can reach.
 
-All sleep heads end within one point of each other in AA (drift map against stale traces: $+0.5$, $p=0.053$), but their forgetting differs a lot: 10.8 to 11.2 points for stale traces and SDC-style shifts, and 2.7 for the drift map. Moving only the means through our map gives a similar AA but twice the forgetting (5.7), so moving the spread matters for keeping old classes stable. The sleep heads also vary much less between seeds than the plain head ($\pm 0.1$ against $\pm 1.6$ AA).
+All sleep heads end within one point of each other in AA (drift map against stale traces: $+0.5$, $p=0.053$), but their forgetting differs widely: 10.8 to 11.2 points for stale traces and SDC-style shifts, and 2.7 for the drift map. Moving only the means through our map gives a similar AA but twice the forgetting (5.7), so moving the spread matters for keeping old classes stable. The sleep heads also vary much less between seeds than the plain head ($\pm 0.1$ against $\pm 1.6$ AA).
 
-\section{Sleep on Another Learner: Inf-SSM}
-\label{sec:res_infssm}
-
-The sleep phase never touches the learner, so it should work on top of other continual learners too. We added it, unchanged, to Inf-SSM on ImageNet-R (Table~\ref{tab:infssm}). Unlike Mamba-CL, Inf-SSM trains every parameter of the backbone, so its features move much more.
-
-\begin{table}[ht]
-    \centering
-    \caption[Inf-SSM with the sleep phase on ImageNet-R]{Inf-SSM with the sleep phase, ImageNet-R, 10 tasks, three seeds. Below the line all heads share one backbone per seed, and the plain head is Inf-SSM itself. The first row is our separate Inf-SSM runs without sleep.}
-    \label{tab:infssm}
-    \footnotesize
-    \setlength{\tabcolsep}{3pt}
-    \begin{tabular}{lccccc}
-        \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
-        \midrule
-        Inf-SSM, separate runs & 38.65 $\pm$ 3.32 & 60.81 $\pm$ 0.64 & 41.84 $\pm$ 2.45 & 76.1 & 65.82 $\pm$ 2.39 \\
-        \midrule
-        Plain head (= Inf-SSM) & 31.98 $\pm$ 4.69 & 59.38 $\pm$ 0.80 & 49.63 $\pm$ 4.26 & 76.5 & 60.64 $\pm$ 2.88 \\
-        Sleep replay only & 23.18 $\pm$ 5.06 & 48.07 $\pm$ 0.36 & 62.79 $\pm$ 5.23 & \textbf{78.2} & 57.74 $\pm$ 3.45 \\
-        Sleep + SDC-style & 26.71 $\pm$ 5.45 & 51.85 $\pm$ 0.77 & 57.43 $\pm$ 5.64 & 76.1 & 59.87 $\pm$ 3.54 \\
-        \textbf{HippoCortex} & \textbf{56.58} $\pm$ 1.21 & \textbf{70.77} $\pm$ 0.63 & \textbf{15.02} $\pm$ 0.94 & 59.3 & \textbf{74.27} $\pm$ 0.46 \\
-        \quad mean only & 49.69 $\pm$ 1.20 & 67.89 $\pm$ 0.80 & 24.66 $\pm$ 0.88 & 63.9 & 69.94 $\pm$ 0.63 \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-With the drift map, sleep lifts Inf-SSM from 32.0\% to 56.6\% AA within the same runs ($+24.6$, $p=0.007$). That is also 17.9 points above our separate Inf-SSM runs without sleep (38.7\%). Sleep cuts forgetting from 49.6 to 15.0 points, raises TIL from 60.6\% to 74.3\% and shrinks the spread between seeds from $\pm 4.7$ to $\pm 1.2$. As with Mamba-CL, it costs the newest task (59.3\% against 76.5\%).
-
-The striking result is the stale traces. With Mamba-CL they gave almost all of the gain. Here they make the classifier \emph{worse} than no sleep at all, by 8.8 points ($p=0.013$): the backbone has moved so far that the stored traces sit in the wrong place and teach the head the wrong boundaries. SDC-style shifts of the means help a little but stay below the plain head. Moving only the means through our map gives 49.7\%, and moving the covariance as well adds another 6.9 points. With a learner that drifts this much, the drift map is what makes sleep work.
-
-Two cautions. First, the plain head of these runs is 6.7 points below our separate Inf-SSM runs ($p=0.13$). The runs are configured the same way apart from the sleep phase. It does not touch the learner, but creating its head copies before training draws from the global random number generator, so the learner's later random choices differ. We have not rerun Inf-SSM with that generator state restored, so this explanation is untested. For this reason we compare heads within one run. Second, even with sleep, Inf-SSM stays below Mamba-CL without it (68.8\%), and only 4.0 points above a frozen backbone with the same sleep phase (52.6\%, next section).
-
-\section{Caltech-256 and a Frozen Backbone}
+\subsection{Caltech-256 and a frozen backbone}
 \label{sec:res_frozen}
 
 A strong pre-trained backbone can be hard to beat in continual learning, even when it is never trained further \cite{zhou2024revisiting}. We therefore asked how much of our result a \emph{frozen} ImageNet Vim-small already gives, with only a head on top (Table~\ref{tab:frozenbase}). The same table gives our third dataset, Caltech-256 (one seed).
@@ -229,126 +194,7 @@ A strong pre-trained backbone can be hard to beat in continual learning, even wh
 
 On CIFAR-100 the frozen backbone gives most of the result. With a linear head it reaches 67.3\%, already above Mamba-CL's 62.3\%, and with the same sleep head on its own traces 74.0\%, within 0.7 points of HippoCortex. It also forgets less (7.5 against 10.8 points), since its features never move and its traces never go stale. So on CIFAR-100, continual training with Mamba-CL adds little that a sleep head on a frozen backbone does not; what sleep mainly repairs there is the classifier. ImageNet-R is different: the frozen backbone stays at 48.8--52.6\% with every head, and continual training lifts the same sleep head to 73.1\%. On Caltech-256, sleep is again the best head on frozen features (84.3\%); continual training lifts it to 87.9\%, while Mamba-CL's own head falls to 72.3\%, below the frozen linear head. On all three datasets the sleep head beats NCM and FeCAM on the same frozen features in AA, also when FeCAM uses full covariances at 21 times the memory.
 
-\section{Accuracy After Each Task}
-\label{sec:res_curve}
-
-\begin{figure}[ht]
-    \centering
-    \includegraphics[width=0.85\linewidth]{fig_aa_curve}
-    \caption[Average accuracy after each task, CIFAR-100]{Average accuracy on all seen classes after each task (CIFAR-100, 10 tasks, Inf-SSM's setup, mean of three seeds). Shaded bands show one standard deviation.}
-    \label{fig:aa_curve}
-\end{figure}
-
-Figure~\ref{fig:aa_curve} shows how accuracy changes along the sequence. All sleep heads stay above Mamba-CL from task 2 on, and the gap grows from 2--4 points after task 2 to 8--12 points after task 10. The drift map is clearly ahead in the first half: 90.5\% against 85.2\% for stale traces after task 3, and 85.2\% against 81.2\% after task 5. In the second half the stale curve catches up, is ahead after tasks 8 and 9, and ends 0.4 points below. SDC-style shifts fall below stale replay from task 5. This pattern, strong early and weaker late, comes back in the longer runs (Section~\ref{sec:res_t20}).
-
-\section{Which Sleep Head?}
-\label{sec:res_heads}
-
-Table~\ref{tab:heads} lists every sleep head we tried. ``New'' is the accuracy on the newest task after the last task.
-
-\begin{table}[ht]
-    \centering
-    \caption[All sleep heads tried]{All sleep heads tried (CIFAR-100, Inf-SSM's setup, three seeds, same backbones as Table~\ref{tab:main}). The head used everywhere else was chosen by validation AA, never by test AA.}
-    \label{tab:heads}
-    \small
-    \begin{tabular}{lcccc}
-        \toprule
-        \textbf{Sleep head} & \textbf{Val. AA} $\uparrow$ & \textbf{Test AA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ \\
-        \midrule
-        Mamba-CL (no sleep) & 62.91 & 62.30 & 34.44 & 92.7 \\
-        Stale traces & 74.09 & 74.24 & 21.78 & 90.1 \\
-        Stale traces + weight aligning & 62.52 & 62.23 & 38.31 & 98.5 \\
-        SDC-style & 70.57 & 70.38 & 25.60 & 87.9 \\
-        \midrule
-        \textbf{Drift map (HippoCortex)} & \textbf{74.97} & 74.66 & \textbf{10.82} & 58.2 \\
-        \quad mean only & 71.59 & 71.38 & 19.25 & 77.3 \\
-        \quad weaker ridge ($\rho = 0.01$) & 73.57 & 73.58 & 11.73 & 57.6 \\
-        \quad + map residual & 74.60 & \textbf{74.71} & 12.09 & 63.6 \\
-        \quad + half map residual & 74.66 & 74.64 & 11.67 & 61.5 \\
-        \quad + weight aligning & 66.81 & 66.20 & 31.40 & 97.8 \\
-        \quad + equal row sizes (homeostasis) & 69.38 & 68.80 & 27.24 & 96.5 \\
-        \bottomrule
-    \end{tabular}
-\end{table}
-
-The drift map has the best validation AA (75.0\%), so it is the head we report. Its lead over the two versions that add back the map's leftover error (74.6--74.7\%) is smaller than the spread between seeds, and on test data the three are within 0.1 points. Moving only the mean costs 3.3 points, and a weaker ridge 1.1. The last column already shows the method's weak point, the newest task, which Section~\ref{sec:res_stability} looks at.
-
-\section{What Limits Replay?}
-\label{sec:res_oracle}
-
-Is the trace too simple, or is something else holding replay back? We answered this with the two oracles in a short three-task run (Figure~\ref{fig:oracle}).
-
-\begin{figure}[ht]
-    \centering
-    \includegraphics[width=0.8\linewidth]{fig_oracle}
-    \caption[Oracle comparison after three tasks]{Average accuracy after three tasks (CIFAR-100, seed 0). All heads share one backbone. The two ``real features'' rows are oracles.}
-    \label{fig:oracle}
-\end{figure}
-
-Replaying the \emph{real} stored features of old classes gives 83.9\%, which is no better than our rank-16 traces (84.2\%). So a better model of the stored features would not help by itself: for this purpose the trace already carries what the stored features carry. The full runs in Mamba-CL's setup point the same way: over three seeds, the real stored features end at 82.4\%, below our traces (83.3\%, Table~\ref{tab:orig}), for reasons we have not tested.
-
-Replaying the same classes \emph{as the current backbone sees them} gives 92.1\%. About 8 points are therefore lost only because the stored features are out of date. The loss is biggest for the oldest classes: on task 1, the stale-trace head gets 66.0\% and the current-features oracle 91.8\%. This was the finding that led to the drift map. With it, AA after three tasks rises to 89.9\% and task 1 to 89.0\%, which closes most of the gap. SDC-style shifts close only a part of it (87.2\%).
-
-After ten tasks a gap remains. We gave the final HippoCortex head of two runs one more sleep on the real features of all classes under the final backbone. It reached 80.0\%, against 74.5\% before and 74.9\% for the same extra sleep on its own traces. About 5 points are still lost to inaccurate traces at the end of a long sequence.
-
-\section{Old Tasks Against the Newest Task}
-\label{sec:res_stability}
-
-\begin{figure}[ht]
-    \centering
-    \includegraphics[width=0.85\linewidth]{fig_lastrow}
-    \caption[Accuracy on each task after ten tasks]{Accuracy on each task's classes after all ten tasks (CIFAR-100, Inf-SSM's setup, mean of three seeds). Error bars show one standard deviation.}
-    \label{fig:lastrow}
-\end{figure}
-
-Figure~\ref{fig:lastrow} shows the accuracy on each task at the end. Mamba-CL keeps mainly the recent tasks: 9.6\% on task 1, 40.6\% on task 2, and 92.7\% on the newest. HippoCortex keeps every old task between 55\% and 84\%. But its newest task drops to 58.2\%, against 90.1\% with stale traces. The head copy now spreads its decisions over all classes, and the newest classes lose out. After sleep, the head rows of the newest classes have 0.47 times the mean size of the old rows with the drift map (0.62 with stale traces). The same drop appears on ImageNet-R (63.1\% against 79.4\% with stale traces) and with Inf-SSM (59.3\% against 78.2\%). Because FM leaves out the newest task, this cost does not show in it.
-
-We tried four ways to get the newest task back:
-\begin{itemize}
-    \item \textbf{Weight aligning} \cite{zhao2020wa} scales the head rows of the newest classes to the size of the old rows. It restores the newest task (97.8\%) but brings the forgetting back (31.4) and costs 8.5 points of AA.
-    \item \textbf{Equal row sizes}, in the spirit of synaptic homeostasis \cite{tononi2014shy}, behaves the same way (96.5\% newest, AA 68.8\%).
-    \item \textbf{Adding the map's leftover error} back to each trace makes it wider and lifts the newest task to 63.6\%, but forgetting rises to 12.1 and AA does not change.
-    \item \textbf{More sleep}: on the final backbones of two seeds, twice the sleep steps lift the newest task from 58.8\% to 80.4\% but leave AA at 74.9\% (74.5\% before). Five and ten times the steps lower AA to 70.9\% and 68.8\%, and the stale-trace head loses AA already at twice the steps (74.2\% to 71.7\%). With Inf-SSM, twice the steps raise AA by only 0.3. Restoring each mapped trace to the width of its stale trace adds only 0.2 points.
-\end{itemize}
-Rescaling the head only trades old classes for new ones, and more sleep does not raise AA either. None of the fixes we tried protects the newest task without giving back the gains on old classes, so this remains open.
-
-In Mamba-CL's own setup the drop is much smaller (82.4\% against 86.7\% for the newest task), which suggests that its recipe gives cleaner features for the newest classes.
-
-\section{With Small Drift, the Map Shrinks Old Traces}
-\label{sec:res_shrink}
-
-Why does the drift map help old classes so much but hurt the newest? This section looks at Mamba-CL on CIFAR-100, where the backbone drifts little. On CIFAR-100 the map leaves 18--32\% of the feature change unexplained. To see what this does, we recomputed the features of all training images with the final backbone and compared them with the stored traces (seeds 0 and 10; see Section~\ref{sec:testing_strategy} for seed 100). Figure~\ref{fig:trace_width} shows the width of the traces, measured as the trace of the covariance, median over each task's classes.
-
-\begin{figure}[ht]
-    \centering
-    \includegraphics[width=0.8\linewidth]{fig_trace_width}
-    \caption[Width of the stored and mapped traces]{Median width of the stored traces against the real features under the final backbone, after task 10 (CIFAR-100, log scale). Only tasks 1, 2, 3, 5, 7 and 9 were measured; for task 10 all three agree. Seeds 0 and 10 only, because the final checkpoint of seed 100 could not be saved (Section~\ref{sec:testing_strategy}). The numbers are in Table~\ref{tab:app_trace}.}
-    \label{fig:trace_width}
-\end{figure}
-
-The stale traces have about the right width: for 95\% of old classes they are within a factor of two of the truth. What is wrong with them is mainly their \emph{position}. The drift-mapped traces are far too narrow: 11 to 32 times too narrow for tasks 1--5, and still twice too narrow for task 9. Their means are closer to the truth than the stale means only for tasks 1 and 2.
-
-Our explanation is this. The map is fitted on the current task's images, and those end training as tight clusters. The map learns this tightening and applies it to the old classes too, and since it is applied again after every task, the effect adds up. So the drift map does not truly rebuild the old classes. It does protect them in the head, as the low forgetting shows, but part of that protection may come from the narrow traces themselves: a narrow, confident cluster pulls the decision boundary towards the old classes and away from the newest one.
-
-The mapped means are also poor class prototypes here. On the final backbone (seeds 0 and 10), nearest-class-mean classification with the stored means reaches 59.6\% (70.7\% with cosine distance) and FeCAM with the stored traces 60.5\%; with the mapped traces the same classifiers fall to 43.5\%, 42.6\% and 21.0\%. During sleep, the replay loss of the drift-map head grows with every task, from 0.2 after task 2 to 2.2 after task 10 on CIFAR-100 (all three seeds), while with stale traces it stays at 0.04--0.15: the mapped traces of different classes overlap more and more. A map that keeps each old class at its measured width is an item of future work.
-
-\section{When Does the Drift Map Help?}
-\label{sec:res_whenmap}
-
-The previous sections seem to disagree. With Mamba-CL the drift map adds almost no accuracy and shrinks the old traces; with Inf-SSM it adds 33 points. Figure~\ref{fig:drift_gain} puts all settings side by side.
-
-\begin{figure}[ht]
-    \centering
-    \includegraphics[width=0.85\linewidth]{fig_drift_gain}
-    \caption[Gain of the drift map over stale traces]{Final AA of the drift-map head minus that of the stale-trace head, on the same backbones, in every 10-task setting. Purple: Inf-SSM; blue: Mamba-CL or our port of it. Error bars show one standard deviation over seeds; hatched bars are single runs.}
-    \label{fig:drift_gain}
-\end{figure}
-
-The gain of the map grows with how far the learner lets old classes drift. With Mamba-CL, whose projection protects the directions old classes use, it adds 0.4--0.5 points in the three 3-seed settings (none significant) and 2.0 on Caltech-256. Without the projection, on the same data, it adds 9.2. With Inf-SSM, which trains all weights, it adds 33.4 ($p=0.004$). Three measurements agree that Inf-SSM drifts more. On ImageNet-R the mean feature of the current task moves by 8.8 per task with Inf-SSM, against 1.2 with Mamba-CL (in unnormalised feature units, so only a rough guide). The map also fits the change better with Inf-SSM, leaving 17\% of it unexplained against 25--43\% with Mamba-CL. And the mapped class means become \emph{better} prototypes than the stored ones: NCM reaches 45.3\% with mapped means against 24.2\% with stored means, the opposite of CIFAR-100 with Mamba-CL. On Caltech-256 the mapped means are also better (82.9\% against 77.3\%).
-
-The practical lesson is simple. With a learner that keeps its features stable, replaying the stored traces is enough for accuracy, and the drift map mainly buys lower forgetting at the cost of the newest task. With a learner whose features move a lot, the drift map is what makes replay work at all.
-
-\section{Longer Sequences: 20 Tasks}
+\subsection{Longer sequences: 20 tasks}
 \label{sec:res_t20}
 
 \begin{table}[ht]
@@ -382,9 +228,179 @@ The practical lesson is simple. With a learner that keeps its features stable, r
     \label{fig:t20}
 \end{figure}
 
-With 20 tasks (Table~\ref{tab:t20}, Figure~\ref{fig:t20}) the sleep phase still helps a lot: both sleep heads stay 10 to 13 points above Mamba-CL on CIFAR-100 and 5 to 6 points above it on ImageNet-R. HippoCortex also keeps the lowest forgetting (18.2 against 36.0 for Mamba-CL on CIFAR-100, and 3.1 against 11.4 on ImageNet-R) and the highest AIA.
+With 20 tasks (Table~\ref{tab:t20}, Figure~\ref{fig:t20}) the sleep phase still helps: both sleep heads stay 10 to 13 points above Mamba-CL on CIFAR-100 and 5 to 6 points on ImageNet-R. HippoCortex also keeps the lowest forgetting (18.2 against 36.0 for Mamba-CL on CIFAR-100, and 3.1 against 11.4 on ImageNet-R) and the highest AIA.
 
-But in final AA the drift map now falls behind stale replay. On CIFAR-100 it leads by about 2 points from task 3 to task 12, then falls behind from task 14 and ends 2.5 points lower (67.0\% against 69.5\%). On ImageNet-R it ends 0.7 points lower. Its newest task ends at only 23\% on CIFAR-100 and 47\% on ImageNet-R, against 88\% and 70\% for stale replay. This fits Section~\ref{sec:res_shrink}: more tasks mean more applications of the map, so the shrinking adds up. We have not tested this cause directly, and these runs use one seed.
+But in final AA the drift map now falls behind stale replay. On CIFAR-100 it leads by about 2 points from task 3 to task 12, then falls behind from task 14 and ends 2.5 points lower (67.0\% against 69.5\%). On ImageNet-R it ends 0.7 points lower. Its newest task ends at only 23\% on CIFAR-100 and 47\% on ImageNet-R, against 88\% and 70\% for stale replay. Section~\ref{sec:res_shrink} suggests why: each application of the map makes the old traces narrower, so more tasks mean more shrinking. We have not tested this cause directly, and these runs use one seed.
+
+\section{Sleep on Learners That Drift More}
+\label{sec:res_drift}
+
+Mamba-CL's projection keeps old features nearly in place. This section adds the sleep phase to two learners whose features move further: Mamba-CL with the projection turned off, and Inf-SSM, which trains every weight of the backbone.
+
+\subsection{Mamba-CL without null-space projection}
+\label{sec:res_noproj}
+To see whether sleep could replace the projection, we turned the projection off in one run (seed 0), so the backbone drifts freely.
+
+\begin{table}[ht]
+    \centering
+    \caption[CIFAR-100 without null-space projection]{CIFAR-100, 10 tasks, Inf-SSM's setup, without null-space projection. One seed.}
+    \label{tab:noproj}
+    \small
+    \begin{tabular}{lcccc}
+        \toprule
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{TIL} $\uparrow$ \\
+        \midrule
+        Plain head & 29.89 & 52.98 & 75.18 & 86.28 \\
+        Sleep replay only & 33.45 & 57.91 & 71.38 & \textbf{89.84} \\
+        Sleep + SDC-style & 37.97 & 59.61 & 66.01 & 89.57 \\
+        \textbf{HippoCortex} & \textbf{42.66} & \textbf{66.69} & \textbf{56.34} & 87.83 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+The plain head falls to 29.9\% and the best sleep head reaches 42.7\% (Table~\ref{tab:noproj}), far below the 74.7\% with projection. So sleep cannot replace the projection; both parts are needed. When the backbone drifts this much, drift correction matters much more: stale traces add 3.6 points, SDC-style shifts 8.1, and the drift map 12.8, which is 9.2 points more than stale replay.
+
+\subsection{Inf-SSM with the sleep phase}
+\label{sec:res_infssm}
+
+The sleep phase never touches the learner, so it should work on top of other continual learners too. We added it, unchanged, to Inf-SSM on ImageNet-R (Table~\ref{tab:infssm}). Unlike Mamba-CL, Inf-SSM trains every parameter of the backbone, so its features move much more.
+
+\begin{table}[ht]
+    \centering
+    \caption[Inf-SSM with the sleep phase on ImageNet-R]{Inf-SSM with the sleep phase, ImageNet-R, 10 tasks, three seeds. Below the line all heads share one backbone per seed, and the plain head is Inf-SSM itself. The first row is our separate Inf-SSM runs without sleep.}
+    \label{tab:infssm}
+    \footnotesize
+    \setlength{\tabcolsep}{3pt}
+    \begin{tabular}{lccccc}
+        \toprule
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
+        \midrule
+        Inf-SSM, separate runs & 38.65 $\pm$ 3.32 & 60.81 $\pm$ 0.64 & 41.84 $\pm$ 2.45 & 76.1 & 65.82 $\pm$ 2.39 \\
+        \midrule
+        Plain head (= Inf-SSM) & 31.98 $\pm$ 4.69 & 59.38 $\pm$ 0.80 & 49.63 $\pm$ 4.26 & 76.5 & 60.64 $\pm$ 2.88 \\
+        Sleep replay only & 23.18 $\pm$ 5.06 & 48.07 $\pm$ 0.36 & 62.79 $\pm$ 5.23 & \textbf{78.2} & 57.74 $\pm$ 3.45 \\
+        Sleep + SDC-style & 26.71 $\pm$ 5.45 & 51.85 $\pm$ 0.77 & 57.43 $\pm$ 5.64 & 76.1 & 59.87 $\pm$ 3.54 \\
+        \textbf{HippoCortex} & \textbf{56.58} $\pm$ 1.21 & \textbf{70.77} $\pm$ 0.63 & \textbf{15.02} $\pm$ 0.94 & 59.3 & \textbf{74.27} $\pm$ 0.46 \\
+        \quad mean only & 49.69 $\pm$ 1.20 & 67.89 $\pm$ 0.80 & 24.66 $\pm$ 0.88 & 63.9 & 69.94 $\pm$ 0.63 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+With the drift map, sleep lifts Inf-SSM from 32.0\% to 56.6\% AA within the same runs ($+24.6$, $p=0.007$). That is also 17.9 points above our separate Inf-SSM runs without sleep (38.7\%). Sleep cuts forgetting from 49.6 to 15.0 points, raises TIL from 60.6\% to 74.3\% and shrinks the spread between seeds from $\pm 4.7$ to $\pm 1.2$. As with Mamba-CL, it costs the newest task (59.3\% against 76.5\%).
+
+The stale traces behave very differently. With Mamba-CL they gave almost all of the gain; here they make the classifier \emph{worse} than no sleep at all, by 8.8 points ($p=0.013$): the backbone has moved so far that the stored traces sit in the wrong place and teach the head the wrong boundaries. SDC-style shifts of the means help a little but stay below the plain head. Moving only the means through our map gives 49.7\%, and moving the covariance as well adds another 6.9 points. With a learner that drifts this much, the drift map is what makes sleep work.
+
+Two cautions. First, the plain head of these runs is 6.7 points below our separate Inf-SSM runs ($p=0.13$). The runs are configured the same way apart from the sleep phase. It does not touch the learner, but creating its head copies before training draws from the global random number generator, so the learner's later random choices differ. We have not rerun Inf-SSM with that generator state restored, so this explanation is untested. For this reason we compare heads within one run. Second, even with sleep, Inf-SSM stays below Mamba-CL without it (68.8\%), and only 4.0 points above a frozen backbone with the same sleep phase (52.6\%, Section~\ref{sec:res_frozen}).
+
+\section{Why Sleep Works and Where It Fails}
+\label{sec:res_analysis}
+
+\subsection{Choosing the sleep head}
+\label{sec:res_heads}
+
+Table~\ref{tab:heads} lists every sleep head we tried. ``New'' is the accuracy on the newest task after the last task.
+
+\begin{table}[ht]
+    \centering
+    \caption[All sleep heads tried]{All sleep heads tried (CIFAR-100, Inf-SSM's setup, three seeds, same backbones as Table~\ref{tab:main}). The head used everywhere else was chosen by validation AA, never by test AA.}
+    \label{tab:heads}
+    \small
+    \begin{tabular}{lcccc}
+        \toprule
+        \textbf{Sleep head} & \textbf{Val. AA} $\uparrow$ & \textbf{Test AA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ \\
+        \midrule
+        Mamba-CL (no sleep) & 62.91 & 62.30 & 34.44 & 92.7 \\
+        Stale traces & 74.09 & 74.24 & 21.78 & 90.1 \\
+        Stale traces + weight aligning & 62.52 & 62.23 & 38.31 & 98.5 \\
+        SDC-style & 70.57 & 70.38 & 25.60 & 87.9 \\
+        \midrule
+        \textbf{Drift map (HippoCortex)} & \textbf{74.97} & 74.66 & \textbf{10.82} & 58.2 \\
+        \quad mean only & 71.59 & 71.38 & 19.25 & 77.3 \\
+        \quad weaker ridge ($\rho = 0.01$) & 73.57 & 73.58 & 11.73 & 57.6 \\
+        \quad + map residual & 74.60 & \textbf{74.71} & 12.09 & 63.6 \\
+        \quad + half map residual & 74.66 & 74.64 & 11.67 & 61.5 \\
+        \quad + weight aligning & 66.81 & 66.20 & 31.40 & 97.8 \\
+        \quad + equal row sizes (homeostasis) & 69.38 & 68.80 & 27.24 & 96.5 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+The drift map has the best validation AA (75.0\%), so it is the head we report. Its lead over the two versions that add back the map's residual error (74.6--74.7\%) is smaller than the spread between seeds, and on test data the three are within 0.1 points. Moving only the mean costs 3.3 points, and a weaker ridge 1.1. The last column already shows the method's weak point, the newest task, which Section~\ref{sec:res_stability} looks at.
+
+\subsection{What limits replay?}
+\label{sec:res_oracle}
+
+Is the trace too simple, or is something else holding replay back? We answered this with the two oracles in a short three-task run (Figure~\ref{fig:oracle}).
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.8\linewidth]{fig_oracle}
+    \caption[Oracle comparison after three tasks]{Average accuracy after three tasks (CIFAR-100, seed 0). All heads share one backbone. The two ``real features'' rows are oracles.}
+    \label{fig:oracle}
+\end{figure}
+
+Replaying the \emph{real} stored features of old classes gives 83.9\%, which is no better than our rank-16 traces (84.2\%). So a better model of the stored features would not help by itself: for this purpose the trace already carries what the stored features carry. The full runs in Mamba-CL's setup point the same way: over three seeds, the real stored features end at 82.4\%, below our traces (83.3\%, Table~\ref{tab:orig}), for reasons we have not tested.
+
+Replaying the same classes \emph{as the current backbone sees them} gives 92.1\%. About 8 points are therefore lost only because the stored features are out of date. The loss is biggest for the oldest classes: on task 1, the stale-trace head gets 66.0\% and the current-features oracle 91.8\%. This was the finding that led to the drift map. With it, AA after three tasks rises to 89.9\% and task 1 to 89.0\%, which closes most of the gap. SDC-style shifts close only a part of it (87.2\%).
+
+After ten tasks a gap remains. We gave the final HippoCortex head of two runs one more sleep on the real features of all classes under the final backbone. It reached 80.0\%, against 74.5\% before and 74.9\% for the same extra sleep on its own traces. About 5 points are still lost to inaccurate traces at the end of a long sequence.
+
+\subsection{Old tasks against the newest task}
+\label{sec:res_stability}
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.85\linewidth]{fig_lastrow}
+    \caption[Accuracy on each task after ten tasks]{Accuracy on each task's classes after all ten tasks (CIFAR-100, Inf-SSM's setup, mean of three seeds). Error bars show one standard deviation.}
+    \label{fig:lastrow}
+\end{figure}
+
+Figure~\ref{fig:lastrow} shows the accuracy on each task at the end. Mamba-CL keeps mainly the recent tasks: 9.6\% on task 1, 40.6\% on task 2, and 92.7\% on the newest. HippoCortex keeps every old task between 55\% and 84\%. But its newest task drops to 58.2\%, against 90.1\% with stale traces. The head copy now spreads its decisions over all classes, and the newest classes lose out. After sleep, the head rows of the newest classes have 0.47 times the mean size of the old rows with the drift map (0.62 with stale traces). The same drop appears on ImageNet-R (63.1\% against 79.4\% with stale traces) and with Inf-SSM (59.3\% against 78.2\%). Because FM leaves out the newest task, this cost does not show in it.
+
+We tried four ways to get the newest task back:
+\begin{itemize}
+    \item \textbf{Weight aligning} \cite{zhao2020wa} scales the head rows of the newest classes to the size of the old rows. It restores the newest task (97.8\%) but brings the forgetting back (31.4) and costs 8.5 points of AA.
+    \item \textbf{Equal row sizes}, in the spirit of synaptic homeostasis \cite{tononi2014shy}, behaves the same way (96.5\% newest, AA 68.8\%).
+    \item \textbf{Adding the map's residual error} back to each trace makes it wider and lifts the newest task to 63.6\%, but forgetting rises to 12.1 and AA does not change.
+    \item \textbf{More sleep}: on the final backbones of two seeds, twice the sleep steps lift the newest task from 58.8\% to 80.4\% but leave AA at 74.9\% (74.5\% before). Five and ten times the steps lower AA to 70.9\% and 68.8\%, and the stale-trace head loses AA already at twice the steps (74.2\% to 71.7\%). With Inf-SSM, twice the steps raise AA by only 0.3. Restoring each mapped trace to the width of its stale trace adds only 0.2 points.
+\end{itemize}
+Rescaling the head only trades old classes for new ones, and more sleep does not raise AA either. None of the fixes we tried protects the newest task without giving back the gains on old classes, so this remains open.
+
+In Mamba-CL's own setup the drop is much smaller (82.4\% against 86.7\% for the newest task), which suggests that its recipe gives cleaner features for the newest classes.
+
+\subsection{With small drift, the map shrinks old traces}
+\label{sec:res_shrink}
+
+Why does the drift map help old classes so much but hurt the newest? This section looks at Mamba-CL on CIFAR-100, where the backbone drifts little. On CIFAR-100 the map leaves 18--32\% of the feature change unexplained. To see what this does, we recomputed the features of all training images with the final backbone and compared them with the stored traces (seeds 0 and 10; see Section~\ref{sec:testing_strategy} for seed 100). Figure~\ref{fig:trace_width} shows the width of the traces, measured as the trace of the covariance, median over each task's classes.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.8\linewidth]{fig_trace_width}
+    \caption[Width of the stored and mapped traces]{Median width of the stored traces against the real features under the final backbone, after task 10 (CIFAR-100, log scale). Only tasks 1, 2, 3, 5, 7 and 9 were measured; for task 10 all three agree. Seeds 0 and 10 only, because the final checkpoint of seed 100 could not be saved (Section~\ref{sec:testing_strategy}). The numbers are in Table~\ref{tab:app_trace}.}
+    \label{fig:trace_width}
+\end{figure}
+
+The stale traces have about the right width: for 95\% of old classes they are within a factor of two of the truth. What is wrong with them is mainly their \emph{position}. The drift-mapped traces are far too narrow: 11 to 32 times too narrow for tasks 1--5, and still twice too narrow for task 9. Their means are closer to the truth than the stale means only for tasks 1 and 2.
+
+We think the cause is the following. The map is fitted on the current task's images, and those end training as tight clusters. The map learns this tightening and applies it to the old classes too, and since it is applied again after every task, the effect adds up. So the drift map does not truly rebuild the old classes. It does protect them in the head, as the low forgetting shows, but part of that protection may come from the narrow traces themselves: a narrow, confident cluster pulls the decision boundary towards the old classes and away from the newest one.
+
+The mapped means are also poor class prototypes here. On the final backbone (seeds 0 and 10), nearest-class-mean classification with the stored means reaches 59.6\% (70.7\% with cosine distance) and FeCAM with the stored traces 60.5\%; with the mapped traces the same classifiers fall to 43.5\%, 42.6\% and 21.0\%. During sleep, the replay loss of the drift-map head grows with every task, from 0.2 after task 2 to 2.2 after task 10 on CIFAR-100 (all three seeds), while with stale traces it stays at 0.04--0.15: the mapped traces of different classes overlap more and more. A map that keeps each old class at its measured width is an item of future work.
+
+\subsection{When does the drift map help?}
+\label{sec:res_whenmap}
+
+The previous sections seem to disagree. With Mamba-CL the drift map adds almost no accuracy and shrinks the old traces; with Inf-SSM it adds 33 points. Figure~\ref{fig:drift_gain} puts all settings side by side.
+
+\begin{figure}[ht]
+    \centering
+    \includegraphics[width=0.85\linewidth]{fig_drift_gain}
+    \caption[Gain of the drift map over stale traces]{Final AA of the drift-map head minus that of the stale-trace head, on the same backbones, in every 10-task setting. Purple: Inf-SSM; blue: Mamba-CL or our port of it. Error bars show one standard deviation over seeds; hatched bars are single runs.}
+    \label{fig:drift_gain}
+\end{figure}
+
+The gain of the map grows with how far the learner lets old classes drift. With Mamba-CL, whose projection protects the directions old classes use, it adds 0.4--0.5 points in the three 3-seed settings (none significant) and 2.0 on Caltech-256. Without the projection, on the same data, it adds 9.2. With Inf-SSM, which trains all weights, it adds 33.4 ($p=0.004$). Three measurements agree that Inf-SSM drifts more. On ImageNet-R the mean feature of the current task moves by 8.8 per task with Inf-SSM, against 1.2 with Mamba-CL (in unnormalised feature units, so only a rough guide). The map also fits the change better with Inf-SSM, leaving 17\% of it unexplained against 25--43\% with Mamba-CL. And the mapped class means become \emph{better} prototypes than the stored ones: NCM reaches 45.3\% with mapped means against 24.2\% with stored means, the opposite of CIFAR-100 with Mamba-CL. On Caltech-256 the mapped means are also better (82.9\% against 77.3\%).
+
+In practice, with a learner that keeps its features stable, replaying the stored traces is enough for accuracy, and the drift map mainly buys lower forgetting at the cost of the newest task. With a learner whose features move far, the drift map is what makes replay work at all.
 
 \section{Memory and Compute}
 \label{sec:res_cost}

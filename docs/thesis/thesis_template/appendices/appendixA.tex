@@ -36,7 +36,7 @@ def fit_drift_map(old: Tensor, new: Tensor,
 \section{Class Traces}
 \label{sec:app_code_trace}
 
-The per-class trace: building it from features, moving it through the drift map (Equation~\ref{eq:move}), and drawing fake features (Equation~\ref{eq:sample}).
+The per-class trace: building it from features, moving it through the drift map (Equation~\ref{eq:move}), and drawing synthetic features (Equation~\ref{eq:sample}).
 
 \begin{lstlisting}[language=Python, caption={The low-rank class trace.}, label={lst:app_trace}]
 class LowRankStats:
@@ -109,7 +109,7 @@ class LowRankStats:
 \section{Training the Head Copy}
 \label{sec:app_head}
 
-\begin{lstlisting}[language=Python, caption={One sleep: training the head copy on fake features.}, label={lst:app_head}]
+\begin{lstlisting}[language=Python, caption={One sleep: training the head copy on synthetic features.}, label={lst:app_head}]
     def _train_head(self, head: nn.Linear, x: Tensor, y: Tensor,
                     hi: int) -> float:
         """CE over logits[:, :hi]: only rows < hi get a gradient
