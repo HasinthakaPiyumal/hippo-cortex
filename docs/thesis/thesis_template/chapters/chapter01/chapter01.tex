@@ -57,7 +57,6 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
     \item \textbf{O3:} Build a sleep phase that replays these traces to retrain the classifier after each task.
     \item \textbf{O4:} Keep the traces up to date as the backbone keeps changing.
     \item \textbf{O5:} Test the method on CIFAR-100, ImageNet-R and Caltech-256, in both methods' training setups, over several random seeds and on longer task sequences, and add it to a second learner, Inf-SSM, to check that it works as a plug-in.
-    \item \textbf{O6 (Stage 2):} Prepare the method for the Unitree Go2 Edu robot and its Jetson Orin NX computer.
 \end{enumerate}
 
 \section{Research Questions}
@@ -93,7 +92,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
     \item The Caltech-256 runs, the 20-task runs, the run without null-space projection and some diagnostic runs use one seed, and all CIFAR-100 seeds share one class order.
     \item We store per-class feature statistics. Inf-SSM's own setting is stricter and does not allow this.
     \item The best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. We did not test a fixed epoch.
-    \item The method has not yet been run on the robot or the Jetson computer. This is Stage 2 of the project.
+    \item The method has not been run on robot hardware. Memory and time were measured on a training GPU.
 \end{itemize}
 
 \section{Significance of the Study}

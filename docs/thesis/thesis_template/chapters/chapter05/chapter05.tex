@@ -42,7 +42,6 @@ The work changed direction twice, and both changes came from the numbers. Our pr
         O3: Sleep phase & Done. 3 to 4 seconds per head and task on a T4 GPU. \\
         O4: Keep traces up to date & Done, with a limitation: with small drift the traces become too narrow. \\
         O5: Full evaluation & Done for 2 datasets, 2 setups and 3 seeds, Caltech-256 with 1 seed, 20-task runs with 1 seed, and Inf-SSM with sleep on ImageNet-R with 3 seeds. \\
-        O6: Robot deployment (Stage 2) & Not started. \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -56,28 +55,18 @@ The work changed direction twice, and both changes came from the numbers. Our pr
     \item \textbf{Few comparisons.} We compared with the two Mamba methods, a frozen backbone and NCM and FeCAM heads. SLCA \cite{zhang2023slca}, RanPAC \cite{mcdonnell2023ranpac}, LDC, AdaGauss and EFC were not run on Vim-small.
     \item \textbf{One backbone, some single-seed runs.} All results use Vim-small, and Inf-SSM with sleep was run on ImageNet-R only. Caltech-256, the 20-task runs, the run without projection and the oracle run use one seed, and all CIFAR-100 seeds share one class order.
     \item \textbf{Epoch choice.} The best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. A fixed epoch might narrow the gap between the plain head and sleep.
-    \item \textbf{No robot results.} Memory and time were measured on a training GPU, not on the Jetson Orin NX.
+    \item \textbf{Training GPU only.} Memory and time were measured on a training GPU, not on robot hardware.
 \end{itemize}
 
 \section{Future Work}
 \label{sec:future_work}
 
-\subsection{Next steps for Stage 1}
-\label{subsec:short_term}
 \begin{itemize}
     \item \textbf{Protect the newest task.} More sleep steps and head rescaling did not work (Section~\ref{sec:res_stability}). A sleep loss that weights the newest classes, or a separate step that calibrates new against old scores, should be tried next.
     \item \textbf{Keep the old width.} Change the drift map so that it moves each old trace but keeps its measured spread, and test it over all seeds.
     \item \textbf{Stronger comparisons.} Run SLCA, RanPAC and LDC on Vim-small, repeat Caltech-256 and the 20-task runs over three seeds, and use several class orders.
     \item \textbf{More learners.} Add sleep to Inf-SSM on CIFAR-100 and Caltech-256, and to a learner without any protection, to test the link between drift and the map's value more widely.
-    \item \textbf{Paper.} Submit the Stage 1 results to a conference or workshop.
-\end{itemize}
-
-\subsection{Stage 2: the robot}
-\label{subsec:long_term}
-\begin{itemize}
-    \item Measure the time and memory of the awake and sleep phases on the Jetson Orin NX.
-    \item Run the sleep phase while the robot is idle or charging, as a real ``sleep''.
-    \item Test the method on a stream of new objects and places seen by the Unitree Go2 Edu.
+    \item \textbf{Paper.} Submit the results to a conference or workshop.
 \end{itemize}
 
 \section{Recommendations}
@@ -94,4 +83,4 @@ The work changed direction twice, and both changes came from the numbers. Our pr
 \section{Concluding Remarks}
 \label{sec:concluding_remarks}
 
-The idea of sleep, borrowed loosely from how the hippocampus replays memories, turned out to be a simple and effective fix for Mamba continual learners. About 28 kilobytes per class and a few seconds of extra training per task raised accuracy by 3.7 to 24.6 points across two learners and three datasets, and lowered forgetting in every setting we tested. How much the drift map matters depends on how far the learner lets old classes drift. The method still has a clear weak point, the newest task, and protecting it is the first piece of future work. After that, the next step is to run the same loop on the robot itself.
+The idea of sleep, borrowed loosely from how the hippocampus replays memories, gave a simple fix for Mamba continual learners. About 28 kilobytes per class and a few seconds of extra training per task raised accuracy by 3.7 to 24.6 points across two learners and three datasets (for Inf-SSM, 24.6 within the same runs and 17.9 over separate runs without sleep), and lowered forgetting in every setting we tested. How much the drift map matters depends on how far the learner lets old classes drift. The method still has a clear weak point, the newest task, and protecting it is the first piece of future work.

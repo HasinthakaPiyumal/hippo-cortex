@@ -9,9 +9,9 @@
 \section{Research Design}
 \label{sec:research_design}
 
-We worked in short cycles: build one part, run it, look at the numbers, and change the design if the numbers said so. The project has two stages. Stage 1, covered in this thesis, builds and tests the learning method on standard image benchmarks. Stage 2 moves it to the Unitree Go2 Edu robot.
+We worked in short cycles: build one part, run it, look at the numbers, and change the design if the numbers said so. This thesis builds and tests the learning method on standard image benchmarks.
 
-Stage 1 went through five steps, and the method changed along the way:
+The work went through five steps, and the method changed along the way:
 \begin{enumerate}
     \item \textbf{Reproduce the baselines.} We ran Mamba-CL and Inf-SSM on the same Vision Mamba backbone and compared our numbers with the published ones.
     \item \textbf{Choose the memory.} On a frozen backbone, where features do not move, we compared ways to store and replay old classes. Our first design, one Gaussian per task with a CVAE generator, did worse than no replay at all. Per-class low-rank traces worked best (Section~\ref{sec:res_trace_choice}).
@@ -25,7 +25,7 @@ Stage 1 went through five steps, and the method changed along the way:
 
 \begin{table}[ht]
     \centering
-    \caption{Hardware and software used in Stage 1.}
+    \caption{Hardware and software used.}
     \label{tab:hardware}
     \footnotesize
     \begin{tabular}{ll}
@@ -37,7 +37,6 @@ Stage 1 went through five steps, and the method changed along the way:
         Language and libraries & Python 3, PyTorch, the official Vim and Mamba code \\
         Experiment tracking & Weights \& Biases (all metrics after every task) \\
         Checkpoints & Hugging Face Hub, so a run can resume after Kaggle's 12-hour limit \\
-        Target robot (Stage 2) & Unitree Go2 Edu with Jetson Orin NX (16\,GB) \\
         \bottomrule
     \end{tabular}
 \end{table}
