@@ -1,0 +1,33 @@
+%% appendices/appendixC.tex
+
+\chapter{Individual Contributions}
+\label{app:contributions}
+
+Table~\ref{tab:contributions} lists what each member built. It was compiled from the commits and pull requests of the project repository\footnote{\url{https://github.com/HasinthakaPiyumal/hippo-cortex}} and from the group's task board.
+
+The code has two parts. The first is the original HippoCortex framework: a trainer with a Mamba backbone, a null-space projector, and a generator that replays old classes. The second is the sleep phase, which runs inside the training code of the two baselines. The results in Chapter~\ref{chap:results} come from the second part, except the comparison of memory formats in Section~\ref{sec:res_trace_choice}, which also uses the generator and the statistics buffer of the first.
+
+\begin{table}[H]
+    \centering
+    \caption{Contributions of each member.}
+    \label{tab:contributions}
+    \footnotesize
+    \renewcommand{\arraystretch}{1.2}
+    \begin{tabular}{>{\raggedright\arraybackslash}p{2.6cm}>{\raggedright\arraybackslash}p{10.8cm}}
+        \toprule
+        \textbf{Member} & \textbf{Work} \\
+        \midrule
+        Hasinthaka Piyumal \newline SE/2021/036 &
+        Project structure, configuration, dataset download and training skeleton. Ports of Inf-SSM and Mamba-CL to Vim-small, with checkpointing and resume. ImageNet-R loader. Consolidation phase of the framework. Sleep phase: class traces, drift map, head variants and oracles. Kaggle notebooks, the training runs and the analysis of their results. Thesis text and figures. \\
+        \midrule
+        Praveen Dedigama \newline SE/2021/031 &
+        Mamba backbone wrapper with hidden-state extraction. Null-space projector with its SVD-based update, and later the per-parameter projection in the framework trainer. De-focus Mamba backbone and the joint training phase. Replay through the shared head by distilling old outputs. A first version of the weight-aligning baseline. \\
+        \midrule
+        Induwara Mihisara \newline SE/2021/025 &
+        Split-CIFAR100 data loader. Statistics buffer that stores the mean and variance of old features. Generator that replays old features (CVAE), with its tests. Hardening of the null-space projector and its multi-task tests. \\
+        \midrule
+        Thagya Kavindi \newline SE/2021/062 &
+        Continual learning metrics module and memory tracker. Fine-tuning baseline runner. Evaluation script that reads the baseline runs from logs and from Weights \& Biases and builds the comparison table. Weights \& Biases logging with resume for the framework trainer. \\
+        \bottomrule
+    \end{tabular}
+\end{table}
