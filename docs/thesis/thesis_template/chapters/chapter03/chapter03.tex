@@ -171,6 +171,8 @@ Inf-SSM is run separately with the authors' code and settings, but from ImageNet
 
 As class-statistics baselines we evaluate nearest class mean (NCM) and FeCAM \cite{goswami2023fecam} heads, both on a frozen ImageNet Vim-small and on the final backbone of our runs. On the frozen backbone we also run the same sleep phase, which shows how much of the gain needs a continually trained backbone at all.
 
+We add two more references. The \textbf{SLCA-style head} replays from the mean and full covariance of each class, as in SLCA's classifier alignment \cite{zhang2023slca}, but without its logit normalisation; it was run on ImageNet-R over three seeds. \textbf{Joint training} learns all classes in one task with the same recipe and trainable weights as Mamba-CL, one seed per dataset (20 epochs on CIFAR-100, 40 on ImageNet-R).
+
 To find out what limits replay, we also use two \emph{oracles}, which replay real features that a deployed system would not have:
 \begin{itemize}
     \item \textbf{Real stored features:} replay the real training features of each class, as they were when its task ended. This is the best any trace could do without drift correction.

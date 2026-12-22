@@ -162,6 +162,49 @@ On ImageNet-R (Table~\ref{tab:inr}) HippoCortex again beats both baselines in AA
 
 All sleep heads end within one point of each other in AA (drift map against stale traces: $+0.5$, $p=0.053$), but their forgetting differs widely: 10.8 to 11.2 points for stale traces and SDC-style shifts, and 2.7 for the drift map. Moving only the means through our map gives a similar AA but twice the forgetting (5.7), so moving the spread matters for FM, although part of the difference is again a lower start (Section~\ref{sec:res_fm}). The sleep heads also vary much less between seeds than the plain head ($\pm 0.1$ against $\pm 1.6$ AA).
 
+\subsection{Full covariances and joint training}
+\label{sec:res_slca}
+
+Two reference points were still missing: a head in the style of SLCA \cite{zhang2023slca}, and joint training on all classes at once.
+
+\begin{table}[ht]
+    \centering
+    \caption[Comparison with an SLCA-style head]{HippoCortex against an SLCA-style head (ImageNet-R, 10 tasks, Inf-SSM's setup). Mean $\pm$ std over three seeds. These are new runs with the same seeds as Table~\ref{tab:inr}, so the numbers differ slightly; all rows share one awake run per seed. \emph{Old} and \emph{New}: final accuracy on all tasks except the newest, and on the newest. Memory per class in 32-bit floats.}
+    \label{tab:slca}
+    \footnotesize
+    \setlength{\tabcolsep}{4pt}
+    \begin{tabular}{lccccc}
+        \toprule
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{Old} $\uparrow$ & \textbf{New} $\uparrow$ & \textbf{Memory} \\
+        \midrule
+        Mamba-CL & 69.78 $\pm$ 0.59 & 12.25 $\pm$ 0.66 & 68.8 & 78.3 & -- \\
+        SLCA-style (full covariance) & \textbf{73.17} $\pm$ 0.35 & 10.33 $\pm$ 0.53 & 72.5 & 79.5 & 591\,KB \\
+        Sleep replay only (rank 16) & 73.14 $\pm$ 0.33 & 10.26 $\pm$ 0.42 & 72.4 & \textbf{79.7} & 27.7\,KB \\
+        \textbf{HippoCortex} & \textbf{73.17} $\pm$ 0.21 & \textbf{2.59} $\pm$ 0.30 & \textbf{74.3} & 62.7 & 27.7\,KB \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\textbf{SLCA-style head.} It keeps the mean and full covariance of every class, never moves them, and is trained like our sleep heads. It leaves out SLCA's logit normalisation and its slow backbone learning rate, so it is not a full SLCA run. Table~\ref{tab:slca} shows two things. First, 16 directions are enough: rank-16 traces and full covariances end within 0.1 points of each other on every seed, and the traces need about 21 times less memory. Second, HippoCortex does \emph{not} beat the SLCA-style head in AA. The two are level (73.2\% each), and HippoCortex was ahead on only one of three seeds. What differs is where the accuracy sits. With the drift map old tasks end 1.9 points higher ($p=0.02$) and the newest task 16.8 points lower. FM is far lower (2.6 against 10.3), but mostly because tasks start lower, as Section~\ref{sec:res_fm} explains.
+
+\begin{table}[ht]
+    \centering
+    \caption[Distance to joint training]{Distance to joint training (AA, Inf-SSM's setup). Joint training is one run per dataset (seed 0) with all classes in one task and Mamba-CL's trainable weights; CIFAR-100 used 20 epochs to fit one GPU session, ImageNet-R 40. Its AA is the mean over ten equal class groups. The other rows are means of three seeds from Tables~\ref{tab:main} and~\ref{tab:inr}.}
+    \label{tab:joint}
+    \small
+    \begin{tabular}{lcc}
+        \toprule
+        \textbf{Method} & \textbf{CIFAR-100} & \textbf{ImageNet-R} \\
+        \midrule
+        Mamba-CL & 62.30 & 68.84 \\
+        \textbf{HippoCortex} & 74.66 & 73.14 \\
+        Joint training & 88.74 & 79.59 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\textbf{Joint training.} Table~\ref{tab:joint} shows how much is still lost. HippoCortex closes about 47\% of the gap between Mamba-CL and joint training on CIFAR-100, and about 40\% on ImageNet-R. It stays 14.1 and 6.5 points below. On CIFAR-100, retraining the final head on real features of all classes reaches 80.0\% (two seeds), still about 9 points short of joint training. So the classifier is not the whole story: a part of the loss probably lies in the backbone, where a head-only sleep phase cannot reach it. Joint training is one seed per dataset, so these gaps are approximate.
+
 \subsection{Caltech-256 and a frozen backbone}
 \label{sec:res_frozen}
 
@@ -474,8 +517,8 @@ A trace takes 27.7\,KB, so 100 classes need 2.8\,MB and 200 classes 5.5\,MB, plu
 \label{sec:res_rq}
 
 \begin{itemize}
-    \item \textbf{RQ1 (where is the forgetting?):} For Mamba-CL on CIFAR-100, much of it is in the classifier. It keeps 96.5\% TIL but only 62.3\% CIL, and retraining only the head with replay lifts CIL by 12.4 points without touching the backbone. Retraining it on real features of all classes reaches 80.0\% (two seeds), so a head-only fix can go further still. This does not show that the backbone loses nothing: with Inf-SSM, TIL falls as well. On CIFAR-100 a frozen ImageNet backbone with the same sleep head comes within 0.7 points, so there the backbone adds little; on ImageNet-R and Caltech-256 the continually trained backbone does pay off.
-    \item \textbf{RQ2 (can small summaries replace stored features?):} Yes. A rank-16 per-class trace is within 1.5 points of replaying all real features on a frozen backbone, and as good as real stored features in the full runs, at about 1/28 of the memory and no images. A per-task summary is not enough.
+    \item \textbf{RQ1 (where is the forgetting?):} For Mamba-CL on CIFAR-100, much of it is in the classifier. It keeps 96.5\% TIL but only 62.3\% CIL, and retraining only the head with replay lifts CIL by 12.4 points without touching the backbone. Retraining it on real features of all classes reaches 80.0\% (two seeds), so a head-only fix can go further still. But joint training reaches 88.7\% (one seed), so the backbone probably loses something too that no head can win back. With Inf-SSM, TIL falls as well. On CIFAR-100 a frozen ImageNet backbone with the same sleep head comes within 0.7 points, so there the backbone adds little; on ImageNet-R and Caltech-256 the continually trained backbone does pay off.
+    \item \textbf{RQ2 (can small summaries replace stored features?):} Yes. A rank-16 per-class trace is within 1.5 points of replaying all real features on a frozen backbone, and as good as real stored features in the full runs, at about 1/28 of the memory and no images. On ImageNet-R it also matches full class covariances, the SLCA-style head, at about 1/21 of their memory. A per-task summary is not enough.
     \item \textbf{RQ3 (what limits replay, and when does the map help?):} Drift, not the quality of the trace. Out-of-date traces lose about 8 points after three tasks. How much the drift map helps depends on the learner: with Mamba-CL it halves FM or better and old tasks end 2 to 4 points higher, but it adds no significant AA and makes old traces too narrow, which hurts the newest task; with Inf-SSM, whose features move far more, stale traces do harm and the map adds 33.4 points.
     \item \textbf{RQ4 (do the gains hold?):} Yes for sleep with the drift map: it raises AA in both setups, on all three datasets, with 20 tasks, and on both base learners. The drift map always gives the lowest forgetting, but on 20 tasks its AA falls below stale replay, and it lowers the newest task wherever we measured it, least in Mamba-CL's own setup.
 \end{itemize}
@@ -483,4 +526,4 @@ A trace takes 27.7\,KB, so 100 classes need 2.8\,MB and 200 classes 5.5\,MB, plu
 \section{Chapter Summary}
 \label{sec:results_summary}
 
-Sleep replay from small per-class traces wins back much of the accuracy a Mamba continual learner loses: +12.4 points of AA on CIFAR-100 in Inf-SSM's setup, +3.7 in Mamba-CL's own setup, +4.3 on ImageNet-R and +15.6 on Caltech-256, with 2.8 to 5.5\,MB of memory and no images. Added to Inf-SSM it gives +24.6 within the same runs and +17.9 over separate Inf-SSM runs without sleep. The drift map's value grows with backbone drift: with Mamba-CL it adds little accuracy but gives the lowest forgetting, while with Inf-SSM it is essential. Its weak point is the newest task, and with small drift it makes old traces too narrow, an effect that grows with longer sequences. On CIFAR-100 a frozen backbone with the same sleep head comes close, so there the gain is mostly in the classifier. Chapter~\ref{chap:conclusion} turns these findings into conclusions and next steps.
+Sleep replay from small per-class traces wins back much of the accuracy a Mamba continual learner loses: +12.4 points of AA on CIFAR-100 in Inf-SSM's setup, +3.7 in Mamba-CL's own setup, +4.3 on ImageNet-R and +15.6 on Caltech-256, with 2.8 to 5.5\,MB of memory and no images. Added to Inf-SSM it gives +24.6 within the same runs and +17.9 over separate Inf-SSM runs without sleep. The drift map's value grows with backbone drift: with Mamba-CL it adds little accuracy but gives the lowest forgetting, while with Inf-SSM it is essential. Its weak point is the newest task, and with small drift it makes old traces too narrow, an effect that grows with longer sequences. On CIFAR-100 a frozen backbone with the same sleep head comes close, so there the gain is mostly in the classifier. An SLCA-style head with full covariances reaches the same AA on ImageNet-R with about 21 times the memory, and joint training is still 14.1 points ahead on CIFAR-100 and 6.5 on ImageNet-R. Chapter~\ref{chap:conclusion} turns these findings into conclusions and next steps.
