@@ -185,8 +185,100 @@ We tried ten variants of the sleep head (Section~\ref{sec:res_heads}). To avoid 
 
 We report AA, AIA and FM (Section~\ref{sec:metrics}), and TIL, the final accuracy when the model only has to choose inside the true task. FM leaves out the newest task, so a head that gives up the newest task is not penalised by it. We therefore also report \emph{New}, the accuracy on the newest task after the last one. Main results are the mean and standard deviation over three seeds (0, 10 and 100), and we compare heads with a paired $t$-test over seeds. Three seeds give these tests little power, and we report many of them without a correction for multiple comparisons, so a single $p$-value near 0.05 is weak evidence on its own. For memory we count the bytes of all stored traces. Some analyses in Chapter~\ref{chap:results} need the final backbone of a run. The final checkpoint of seed 100 in the main CIFAR-100 setting could not be saved, because our checkpoint storage was full, so those analyses use seeds 0 and 10.
 
+\section{Software Design and Development}
+\label{sec:software}
+
+This section covers the project as a piece of software: what it had to do, how it is built, how we worked, and how it was tested. The code is public.\footnote{\url{https://github.com/HasinthakaPiyumal/hippo-cortex}}
+
+\subsection{Requirements}
+Table~\ref{tab:requirements} lists the requirements. Some come from the project proposal of April 2026. Others were added later, when the experiments or the hardware showed that we needed them.
+
+\begin{table}[H]
+    \centering
+    \caption[Software requirements]{Software requirements, where each came from, and how it was checked. F: functional, N: non-functional.}
+    \label{tab:requirements}
+    \footnotesize
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabular}{l>{\raggedright\arraybackslash}p{4.9cm}>{\raggedright\arraybackslash}p{2.5cm}>{\raggedright\arraybackslash}p{4.7cm}}
+        \toprule
+        \textbf{ID} & \textbf{Requirement} & \textbf{Source} & \textbf{Check} \\
+        \midrule
+        F1 & Learn new classes and keep the old ones, task by task & Proposal & Accuracy and forgetting, Chapter~\ref{chap:results} \\
+        F2 & Report AA, AIA, FM and TIL after every task & Proposal & Tests against hand-computed values \\
+        F3 & Add sleep to a learner without changing its training head & Added when sleep replaced the first design & Test that the training head is identical before and after sleep \\
+        F4 & Work with more than one base learner & Added for the plug-in study & Runs with Mamba-CL and Inf-SSM \\
+        F5 & Continue a stopped run & Added for Kaggle's 12-hour limit & Test that a restored sleep state gives the same next sleep \\
+        \midrule
+        N1 & Store no images or real features & Proposal & By design: a trace holds only class statistics \\
+        N2 & Small, fixed memory & Proposal, per task; changed to per class & Test of the trace size; 27.7\,KB per class \\
+        N3 & Sleep is short next to training & Added with the sleep phase & 3 to 4 seconds per task for one head \\
+        N4 & Runs can be repeated & Added with the baselines & Fixed seeds, pinned library versions, settings stored with each run \\
+        N5 & Under 50\,ms per image on a robot's computer & Proposal & Not tested (Section~\ref{sec:scope}) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\subsection{Software architecture}
+Figure~\ref{fig:software} shows the main parts. The two baselines keep their own training programs, which we call harnesses. All of HippoCortex sits behind one class, \code{SleepPhase}, which knows nothing about images, backbones or optimisers. A harness calls it at three points:
+\begin{itemize}
+    \item \textbf{After a task}, it passes the task's features from before and after training, the labels, and the training head. \code{SleepPhase} moves the old traces, stores the new ones, and trains its own head copies.
+    \item \textbf{At test time}, it passes features and gets class scores back.
+    \item \textbf{At a checkpoint}, it asks for the full state, including the random number generator, and can load it again.
+\end{itemize}
+Because the interface uses only features, labels and a linear head, adding sleep to Inf-SSM needed no change to the sleep code. One \code{SleepPhase} can also hold several head copies, so one training run compares several methods on the same backbone.
+
+\begin{figure}[ht]
+    \centering
+    \input{chapters/chapter03/figures/software.tex}
+    \caption[Software architecture]{Software architecture. Blue: the training programs of the two baselines. Orange: the part this project adds. Grey: the notebooks that start the runs and the services that store results. Both harnesses use both services.}
+    \label{fig:software}
+\end{figure}
+
+\subsection{Design decisions}
+Three decisions shaped the final code.
+\begin{itemize}
+    \item \textbf{Class traces instead of a generator network.} The first design trained a conditional VAE to replay old features. It did worse than no replay (Section~\ref{sec:res_trace_choice}), so we replaced it with stored class statistics, which need no training.
+    \item \textbf{Sleep inside the baselines' code instead of our own trainer.} We first wrote our own trainer. Its augmentation and schedule differed from the baselines', so its results could not be compared with theirs directly. From the end of November 2026 HippoCortex ran inside the baseline harness. The earlier trainer is still in the repository, but the main results do not use it.
+    \item \textbf{A head copy instead of the training head.} This keeps the base learner's result and ours in the same run, at the cost of one extra linear layer in memory.
+\end{itemize}
+
+\subsection{Development process}
+Work was planned as cards on a shared Notion board, each with an owner, a priority and a due date. Code was written on feature branches and joined through GitHub pull requests: 47 were merged between May and December 2026, and five were closed without merging. The training runs log their settings and results to Weights \& Biases, so a result in Chapter~\ref{chap:results} can be traced back to its run. Appendix~\ref{app:contributions} lists who built what.
+
+The plan changed more than once. The benchmark work finished about three months later than the proposal said. Two large pieces of it were not in the proposal: moving both baselines to a common backbone, and replacing the first design after it failed.
+
 \subsection{Testing the code}
-The code has 459 automated unit tests. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase never changes the training head and only trains rows of classes already seen, that the metric code matches hand-computed values, and that the sleep state saved in a checkpoint loads back exactly.
+The code has 463 automated tests, written with \code{pytest}. On a computer without a GPU, 457 run and 6 are skipped because they need one. There are two kinds:
+\begin{itemize}
+    \item \textbf{Unit tests} check one part at a time. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase only trains rows of classes already seen, and that the metric code matches hand-computed values.
+    \item \textbf{Integration tests} run the harnesses with a very small Vision Mamba and random images. They check that sleep leaves the training head unchanged, that a saved checkpoint loads back exactly, and that the settings in the final notebooks give the intended runs.
+\end{itemize}
+
+The tests cover 95\% of the \code{hippocortex} package, counting lines and branches, and 98\% of the sleep module. The Inf-SSM harness folder has 68\%, because its full training loop, data download and GPU code are exercised only by real runs. The original Mamba-CL training program has no unit tests of its own; we checked it by comparing its results with the published ones.
+
+For most of the project no server ran the tests automatically. A GitHub Actions workflow that runs them on every pull request was added only at the end, in December 2026.
+
+\subsection{Risks}
+Table~\ref{tab:risks} lists the main problems we met and what we did about them.
+
+\begin{table}[H]
+    \centering
+    \caption{Main risks that occurred and how they were handled.}
+    \label{tab:risks}
+    \footnotesize
+    \renewcommand{\arraystretch}{1.15}
+    \begin{tabular}{>{\raggedright\arraybackslash}p{4.2cm}>{\raggedright\arraybackslash}p{9.0cm}}
+        \toprule
+        \textbf{Problem} & \textbf{Response} \\
+        \midrule
+        The first method did not work & Tested memory formats on a frozen backbone, which takes far less time than full training, and changed the design \\
+        GPU sessions end after 12 hours & Checkpoints after every task and during long tasks, with resume \\
+        Checkpoint storage became full & Fewer uploads per run; one final checkpoint was lost, so some analyses use two seeds (Section~\ref{sec:testing_strategy}) \\
+        Baseline results are hard to compare & Both baselines run on the same backbone, in both training setups \\
+        No robot was available & The work was limited to image benchmarks; the memory limits were kept as requirements \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
 \section{Hyperparameters}
 \label{sec:hyperparams}

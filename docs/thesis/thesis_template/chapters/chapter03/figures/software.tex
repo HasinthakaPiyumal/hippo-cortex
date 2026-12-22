@@ -1,0 +1,21 @@
+\begin{tikzpicture}[
+    font=\footnotesize,
+    box/.style={draw=black!60, rounded corners=3pt, align=center, minimum height=1.25cm, text width=#1},
+    arr/.style={-{Stealth[length=2.2mm]}, thick, black!70},
+    lab/.style={font=\scriptsize, align=center}
+]
+\node[box=9.2cm, fill=gray!10] (nb) at (0,0) {\textbf{Kaggle notebooks}\\one named preset per run: dataset, seed, learner, sleep heads};
+\node[box=4.1cm, fill=blue!8] (inf) at (-2.55,-2.3) {\textbf{Inf-SSM harness}\\{\scriptsize\texttt{inf-ssm/train\_eval.py}}\\Mamba-CL or Inf-SSM};
+\node[box=4.1cm, fill=blue!8] (mcl) at (2.55,-2.3) {\textbf{Mamba-CL harness}\\{\scriptsize\texttt{mamba-cl/train\_eval.py}}\\{\scriptsize with \texttt{hippo\_sleep.py}}};
+\node[box=9.2cm, fill=orange!22] (sl) at (0,-5.0) {\textbf{\texttt{SleepPhase}} (\texttt{hippocortex/cl/sleep.py})\\class traces \quad drift map \quad head copies};
+\node[box=2.5cm, fill=gray!10] (wb) at (7.0,-1.2) {\textbf{W\&B}\\metrics after each task};
+\node[box=2.5cm, fill=gray!10] (hf) at (7.0,-3.4) {\textbf{Hugging Face}\\checkpoints};
+\draw[arr] (nb.south -| inf) -- (inf);
+\draw[arr] (nb.south -| mcl) -- (mcl);
+\draw[arr] ([xshift=-3mm]inf.south) -- node[lab, left]{features,\\labels, head} ([xshift=-3mm]inf.south |- sl.north);
+\draw[arr] ([xshift=3mm]inf.south |- sl.north) -- node[lab, right]{logits} ([xshift=3mm]inf.south);
+\draw[arr] ([xshift=-3mm]mcl.south) -- node[lab, left]{features,\\labels, head} ([xshift=-3mm]mcl.south |- sl.north);
+\draw[arr] ([xshift=3mm]mcl.south |- sl.north) -- node[lab, right]{logits} ([xshift=3mm]mcl.south);
+\draw[arr] ([yshift=2mm]mcl.east) -- (wb.west);
+\draw[arr, {Stealth[length=2.2mm]}-{Stealth[length=2.2mm]}] ([yshift=-2mm]mcl.east) -- (hf.west);
+\end{tikzpicture}
