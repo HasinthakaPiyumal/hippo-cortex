@@ -1,131 +1,65 @@
 # HippoCortex
 
-**Biologically-Inspired Continual Learning via Sharp Wave Ripple Generative Replay in State Space Models**
+**Sleep-Phase Replay of Class Traces for Continual Learning in Vision State Space Models**
 
-*Group 07 — B.Sc. Hons. Software Engineering, University of Kelaniya. Supervised by Dr. Nalin Warnajith.*
+*Group 07, B.Sc. Hons. Software Engineering, University of Kelaniya. Supervised by Dr. Nalin Warnajith.*
 
 ---
 
 ## Overview
 
-Standard neural networks fail at continual learning: each new task overwrites the weights that mattered for older tasks, and accuracy collapses — a failure called **catastrophic forgetting** (Kirkpatrick et al., 2017). The three existing families of fixes (rehearsal, regularisation, projection) each break down for a robot that must keep learning for months on a small on-board computer.
+In class-incremental learning a model learns new classes in tasks and, at test time, must pick the right class among all classes seen so far, with no task label. We study this with Vision Mamba (Vim-small, 26M parameters) and no stored images.
 
-The mammalian brain has already solved this. The hippocampus stores fresh experience while the animal is awake, then during sleep fires brief high-frequency bursts called **sharp wave ripples (SWRs)**. These bursts send *compressed* memory traces — not raw recordings — to the neocortex for slow consolidation (Buzsáki, 2015; McClelland et al., 1995).
+The two existing Mamba methods keep the backbone stable: Mamba-CL projects gradients into the null space of earlier tasks, and Inf-SSM regularises the state of the SSM. Mamba-CL keeps 96.5% accuracy on CIFAR-100 when told the task but only 62.3% when not told, so most of the forgetting is in the shared classifier.
 
-**HippoCortex** translates that idea into a trainable system. A Mamba SSM backbone (Gu & Dao, 2023) replaces the usual replay buffer with a small conditional VAE that recreates plausible past hidden states on demand from a per-task `(µ, σ²)` summary. Every gradient is then filtered through a null-space projector `P = I − UUᵀ` before touching any weight. No raw data is ever stored.
+**HippoCortex** adds a short sleep phase after each task and leaves the learner itself unchanged:
 
----
+1. **Trace.** For every new class, store a rank-16 PPCA summary of its features: a mean, 16 main directions and their sizes, and one leftover variance per feature (27.7 KB per class, 2.8 MB for 100 classes).
+2. **Drift map.** Fit an affine map from the previous backbone's features to the current one's on the current task's images (ridge regression towards the identity, closed form) and move every stored trace with it: `mu -> A mu + b`, `Sigma -> A^T Sigma A`.
+3. **Sleep.** Sample 200 features per class from all traces and retrain a copy of the classifier on them (200 Adam steps, a few seconds per task). Predictions use this copy.
 
-## Research Questions
+The idea is borrowed loosely from the hippocampus replaying recent experience to the neocortex during sleep.
 
-| | |
-|---|---|
-| **RQ1** | Can a per-task `(µ, σ²)` summary of internal features replace a raw-input replay buffer without sacrificing accuracy on long task streams? |
-| **RQ2** | Does a CVAE conditioned on task ID generate hidden states close enough to the true past distribution that a downstream classifier transfers within two percentage points? |
-| **RQ3** | Does combining null-space gradient projection with generative replay reduce forgetting more than either mechanism alone over twenty or more sequential tasks? |
-| **RQ4** | Does the integrated model fit the compute and memory budget of the Go2 Edu's Jetson Orin NX at sub-50 ms per-frame inference under a real-world task curriculum? |
+## Results (Stage 1)
 
----
+Final average accuracy (AA, %) and forgetting (FM, points) after the last task, 10 tasks, Vim-small from ImageNet weights. Mean of seeds 0, 10 and 100 unless marked.
 
-## Objectives
-
-- **O1 — Compact statistics buffer.** A per-task memory that keeps only `(µ, σ²)` of the backbone's hidden states; size constant in the number of samples per task.
-- **O2 — SWR generator.** A Conditional VAE (Sohn et al., 2015) that, given a task ID, samples past hidden states from the buffer; classifier transfer within two percentage points of real states.
-- **O3 — Null-space gradient projector.** `P = I − UUᵀ` strips each new-task gradient of components along directions important to earlier tasks; old-task accuracy drops < 3 percentage points after twenty Split-CIFAR100 tasks.
-- **O4 — Standard benchmark validation.** Split-CIFAR100 (20 × 5-class tasks) and ImageNet-R; target 8–10% accuracy gain over Mamba-CL and ~4% over Inf-SSM.
-- **O5 — Embodied extension.** Hybrid Mamba + Transformer stack on the Unitree Go2 Edu, with on-device Jetson Orin NX inference under 50 ms per frame.
-- **O6 — Publication.** Two peer-reviewed papers: Stage 1 core algorithm and Stage 2 embodied deployment.
-
----
-
-## How HippoCortex Compares
-
-| Method | Replay type | Raw data? | Memory cost | On robot? |
+| Setting | Learner | Learner alone | + sleep, stale traces | + sleep, drift map (HippoCortex) |
 |---|---|---|---|---|
-| EWC (Kirkpatrick et al., 2017) | none | no | low (Fisher only) | no |
-| iCaRL (Rebuffi et al., 2017) | exemplar | **yes** | grows w/ classes | no |
-| DGR (Shin et al., 2017) | raw-pixel generative | no | generator weights | no |
-| GPM (Saha et al., 2021) | null-space projection | no | basis matrices | no |
-| Mamba-CL (Cheng et al., 2024) | null-space (SSM) | no | basis matrices | no |
-| Inf-SSM (Lee et al., 2025) | extended observability | no | subspace summaries | no |
-| **HippoCortex (ours)** | **SWR latent + null-space** | **no** | **compact summary per task** | **yes (Go2)** |
+| CIFAR-100, Inf-SSM's protocol | Mamba-CL | 62.3 / 34.4 | 74.2 / 21.8 | **74.7 / 10.8** |
+| CIFAR-100, Mamba-CL's own protocol | Mamba-CL | 80.0 / 8.6 | 83.3 / 10.2 | **83.7 / 7.0** |
+| ImageNet-R | Mamba-CL | 68.8 / 13.5 | 72.7 / 10.8 | **73.1 / 2.7** |
+| Caltech-256 (seed 0) | Mamba-CL | 72.3 / 23.4 | 85.9 / 8.1 | **87.9 / 2.7** |
+| ImageNet-R | Inf-SSM | 32.0 / 49.6 | 23.2 / 62.8 | **56.6 / 15.0** |
 
----
+What we learned:
 
-## Methodology
+- Sleep works as a plug-in on both learners.
+- The drift map's value grows with how far the backbone drifts. With Mamba-CL, stale traces give almost the same AA and the map mainly halves forgetting. With Inf-SSM, which trains all weights, stale traces are worse than no sleep and the map adds 33 points.
+- The map costs the newest task (58.2% against 90.1% with stale traces on CIFAR-100), and on 20 tasks stale replay ends with higher AA.
+- On CIFAR-100 a frozen ImageNet Vim-small with the same sleep head reaches 74.0%, within 0.7 points. On ImageNet-R and Caltech-256 continual training pays off.
 
-### Stage 1 — Core algorithm (Months 1–3)
+The paper and the thesis (`docs/thesis/`) give all tables, the statistical tests and the limitations. Results are logged in W&B (`hippocortex-stage1`).
 
-Four components chained together:
+## Status
 
-```
-Stats buffer (µ, σ²) ──▶ SWR generator (CVAE) ──▶ synthetic ĥ_past
-                                                          │
-Task N ──▶ Mamba backbone ──▶ loss & update ◀── null-space projector P = I − UUᵀ
-```
-
-**Training loop per new task:**
-1. **Warmup** — supervised CE on the current task only; no replay (with `null_space: param` the updates are projected).
-2. **Joint** — CE on the current task plus replay: the shared head is distilled, on synthetic `ĥ_past` from the SWR generator, from its frozen copy taken at the start of the task, so the old classes' outputs are kept. Every backbone update is projected into the null space of the earlier tasks, per parameter as in Mamba-CL (task heads are not projected; see [docs/architecture.md](docs/architecture.md), decision 8).
-3. **Consolidation** — update the stats buffer with the new task's `(µ, σ²)` and extend `U` with new important feature directions.
-
-**Benchmarks:** Split-CIFAR100 (20 tasks × 5 classes), ImageNet-R  
-**Baselines:** Naive fine-tuning, EWC, DGR, Mamba-CL, Inf-SSM  
-**Metrics:** Average accuracy, forgetting rate, memory footprint (MB) vs. task index. Accuracy is class-incremental, as in Mamba-CL: the heads of all tasks seen so far are joined and the prediction is the argmax over every seen class (`eval.mode: class_il`).
-
-### Stage 2 — Embodied deployment (Months 4–6)
-
-```
-Sensor stream ──▶ Mamba ──▶ Transformer attention ──▶ Mamba ──▶ Output
-└─────────────── HippoCortex SWR + Null-Space Projector ──────────────┘
-```
-
-Inference targets < 50 ms per frame on the Jetson Orin NX 16 GB (100 TOPS).  
-**Four-task robot curriculum:** terrain recognition → object interaction → human-proximity awareness → new-environment mapping.
-
----
-
-## Deliverables
-
-- Open-source PyTorch implementation with reproducible training scripts and pre-trained checkpoints
-- Stage 1 benchmark report: average accuracy, forgetting rate, memory footprint, full ablations
-- **Stage 1 paper** (peer-reviewed) — target mid-June 2026
-- Hybrid Mamba + Transformer extension for richer visual input
-- Embodied demonstration on the Go2 Edu (four-task curriculum, on-device)
-- **Stage 2 paper and thesis** — target mid-September 2026
-
----
-
-## Project Timeline
-
-```
-           Apr 2026     May          Jun          Jul          Aug        Sep 2026
-           ──────────── ──────────── ──────────── ──────────── ────────── ──────────
-T1  Lit review & knowledge base
-T2  Proposal development & submission
-T3  Stage 1 core: Mamba + projector
-T4  Stats buffer + SWR generator
-T5  Stage 1 benchmarking & ablations
-T6  Stage 1 paper ──────────────────────────────────────── ◆ Paper 1 (mid Jun)
-T7  Hybrid Mamba + Transformer
-T8  Simulator integration & curriculum
-T9  Robot deployment on Go2 Edu
-T10 Real-world experiments
-T11 Stage 2 paper & thesis ──────────────────────────────────────────── ◆ Paper 2 (mid Sep)
-```
+| Stage | State |
+|---|---|
+| Stage 1: method, benchmarks, paper | Done: all runs finished, paper and thesis written |
+| Stage 2: Jetson Orin NX and Unitree Go2 Edu | Not started; no on-device timing yet |
 
 ---
 
 ## Team
 
-| Member | ID | Primary responsibility |
-|---|---|---|
-| Hasinthaka Piyumal | SE/2021/036 | Team lead, research direction, training pipeline, paper writing, WSO2 liaison |
-| Praveen Dedigama | SE/2021/031 | Mamba backbone, null-space projector, hybrid stack design |
-| Induwara Mihisara | SE/2021/025 | Biological grounding, data loaders, simulator integration |
-| Thagya Kavindi | SE/2021/062 | Evaluation metrics, benchmark runs, ablation studies, results analysis |
+| Member | ID |
+|---|---|
+| Hasinthaka Piyumal | SE/2021/036 |
+| Praveen Dedigama | SE/2021/031 |
+| Induwara Mihisara | SE/2021/025 |
+| Thagya Kavindi | SE/2021/062 |
 
-**Supervisor:** Dr. Nalin Warnajith — nwarnajith@kln.ac.lk  
+**Supervisor:** Dr. Nalin Warnajith, Software Engineering Teaching Unit, Faculty of Science, University of Kelaniya.
 **Hardware:** Stage 2 hardware access (Unitree Go2 Edu at WSO2 Colombo) approved via the WSO2 Call for Proposals on Unitree Go2 Edu Robot-based Projects.
 
 ---
@@ -343,131 +277,61 @@ Tests that require a downloaded dataset are marked `@pytest.mark.skip` by defaul
 
 ## Running Experiments
 
-### Smoke test first — always
+All Stage 1 results come from one harness, `baselines/inf-ssm/train_eval.py`, run on Kaggle (two T4 GPUs). It follows Inf-SSM's official protocol (shared head, AdamW, best epoch on held-out images) and adds Mamba-CL and HippoCortex:
 
-Run this before any full experiment. It takes about 2 minutes and catches wiring bugs immediately:
+| `--cl_method` | What it trains |
+|---|---|
+| `reg` | Inf-SSM (default) |
+| `seq` | sequential fine-tuning, the lower bound |
+| `mamba_cl` | Mamba-CL's null-space projection under this protocol |
+| `hippocortex` | Mamba-CL as the awake learner, plus the sleep phase after every task |
 
-```bash
-python experiments/stage1_split_cifar100/run.py \
-    dataset.n_tasks=2 \
-    training.epochs_warmup=1 \
-    training.epochs_joint=0 \
-    logging.wandb_project=hippocortex-stage1-dev
-```
-
-### Full Stage 1 — Split-CIFAR100 (20 tasks)
+`--sleep true` adds the same sleep phase to any other learner (this is how Inf-SSM + sleep was run). `--sleep_variants` picks the sleep heads trained side by side on one backbone. `class_lowrank` is the stale-trace head, `class_lowrank_sdc` the SDC-style head and `class_lowrank_ldc` the drift map (HippoCortex). `--optim mamba_cl` switches to Mamba-CL's own optimisation.
 
 ```bash
-python experiments/stage1_split_cifar100/run.py
+cd baselines/inf-ssm
+# HippoCortex, CIFAR-100, 10 tasks, seed 0, task 0 trained from ImageNet weights
+python train_eval.py -d cifar100 -dr ../../data/cifar100 -t 10 -e 40 -b 128 --seed 0 --finetune vim_small_in1k --full_run \
+    --cl_method hippocortex --optim mamba_cl --null_eta 0.95 \
+    --sleep_variants class_lowrank class_lowrank_sdc class_lowrank_ldc \
+    --ckpt_dir ./checkpoints --data_parallel true --grad_ckpt true
 ```
 
-Override any config value on the command line (`key.path=value`; an unknown key is an error, so a typo cannot silently do nothing):
+The Kaggle notebooks in `notebooks/kaggle/` hold every run as a preset (pick `RUN`, attach the `HF_TOKEN` and `WANDB_API_KEY` secrets, Run All):
 
-```bash
-python experiments/stage1_split_cifar100/run.py seed=123
-python experiments/stage1_split_cifar100/run.py training.batch_size=128
-python experiments/stage1_split_cifar100/run.py training.epochs_warmup=2
-```
+| Notebook | Runs |
+|---|---|
+| `2026-12-13_stage1_final_runs.ipynb` | main HippoCortex runs (CIFAR-100, ImageNet-R, no projection, 20 tasks), Inf-SSM seeds |
+| `2026-12-09_mamba_cl_original_sleep.ipynb` | sleep on Mamba-CL's own code and protocol |
+| `2026-12-21_plugin_runs.ipynb` | Inf-SSM + sleep, Caltech-256 |
+| `2026-12-21_posthoc_baselines.ipynb` | frozen backbone, NCM, FeCAM, extra sleep on saved checkpoints |
+| `2026-12-16_oracle_and_trace_diagnostics.ipynb` | oracle and trace-width diagnostics |
 
-### Full Stage 1 — ImageNet-R (20 tasks)
-
-```bash
-python experiments/stage1_imagenet_r/run.py
-```
-
-### Outputs
-
-Every run writes to `results/stage1_split_cifar100/<run_name>/`:
-
-```
-acc_matrix.npy    shape (n_tasks, n_tasks) — acc_matrix[i,j] = accuracy on task j after training task i
-summary.json      average accuracy, forgetting rate, BWT, memory_mb, wall_time
-```
-
-Results are also logged live on [wandb.ai](https://wandb.ai) under `hippocortex-stage1`.
-
----
-
-## Config Reference
-
-All hyperparameters live in YAML files. **Never hardcode values in Python.**
-
-```yaml
-# experiments/stage1_split_cifar100/config.yaml
-
-seed: 42
-
-dataset:
-  name: split_cifar100
-  n_tasks: 20               # sequential tasks
-  n_classes_per_task: 5     # classes per task
-  root: data/cifar100
-
-model:
-  mamba_d_model: 768        # De-focus Mamba base feature width (same backbone as Mamba-CL)
-  backbone:
-    checkpoint_path: checkpoints/defocus_mamba_base_cls.pth
-    image_size: 224         # CIFAR images are resized to this inside the backbone
-  cvae_latent_dim: 64       # CVAE bottleneck
-  cvae_hidden_dim: 512      # CVAE MLP hidden size
-  nsp_rank_budget: 200      # max singular vectors in null-space projector
-
-training:
-  epochs_warmup: 5          # Phase 1 — CE on current task only
-  epochs_joint: 10          # Phase 2 — CE + ELBO + null-space projection
-  epochs_consolidation: 3   # Phase 3 — sleep / consolidation
-  lr: 1.0e-3
-  batch_size: 64
-  optimizer: adamw
-
-logging:
-  wandb_project: hippocortex-stage1
-  run_name: null            # null → timestamp auto-generated
-  save_dir: results/stage1_split_cifar100
-```
+Checkpoints are mirrored to Hugging Face so a run can resume on another account. No run may start from a task-0 checkpoint: every run trains task 0 itself (`--full_run`).
 
 ---
 
 ## Package Layout
 
 ```
-hippocortex/
-  models/
-    backbone.py              MambaBackbone — Mamba SSM encoder + task head     (Praveen)
-    swr_generator.py         SWRGenerator  — Conditional VAE for SWR replay    (Praveen)
-  cl/
-    stats_buffer.py          StatsBuffer   — per-task (µ, σ²) store            (Hasinthaka)
-    null_space_projector.py  NullSpaceProjector — gradient deflector P=I−UUᵀ  (Praveen)
-    consolidation.py         consolidate() — sleep-phase replay loop           (Hasinthaka)
-  data/
-    split_cifar100.py        get_task_loaders() for Split-CIFAR100             (Induwara)
-    imagenet_r.py            get_task_loaders() for ImageNet-R                 (Induwara)
-  training/
-    trainer.py               Trainer — 3-phase training orchestrator           (Hasinthaka)
-  utils/
-    seed.py                  set_seed()
-    config.py                load_config()
-    logging.py               get_logger(), init_wandb()
-    metrics.py               average_accuracy(), average_forgetting(), BWT     (Thagya)
-    memory_tracker.py        measure_memory_mb()                               (Thagya)
-
-experiments/
-  stage1_split_cifar100/    config.yaml + run.py + eval_baseline.py
-  stage1_imagenet_r/        config.yaml + run.py
-  stage2a_hybrid_vision/
-  stage2b_sim_mujoco/
-  stage2c_go2_deployment/
-
 baselines/
-  mamba-cl/                 Reference implementation (Cheng et al., 2024)
-  kaggle_mamba_cl_baseline.ipynb   Kaggle notebook to reproduce baseline numbers
-
-tests/
-  cl/                       StatsBuffer, NullSpaceProjector tests
-  models/                   MambaBackbone tests
-  data/                     data loader tests (need dataset downloaded)
-  utils/                    metrics, seed, config tests
+  inf-ssm/        harness used for every Stage 1 result (train_eval.py), Inf-SSM, Mamba-CL port,
+                  Caltech-256 / ImageNet-R / CIFAR-100 loaders, post-hoc baselines, trace diagnostics
+  mamba-cl/       Mamba-CL's own code and protocol, with the sleep phase added (utils/hippo_sleep.py)
+hippocortex/
+  cl/sleep.py     the sleep phase: PPCA traces, drift map, SDC-style shifts, head copies
+  cl/             also the earlier per-task stats buffer, null-space projector and CVAE replay (first design)
+  models/, data/, training/, utils/
+                  first-design trainer, backbone wrapper, loaders, metrics, W&B logging
+experiments/      first-design configs and runners (stage1_*), Stage 2 placeholders (stage2*)
+notebooks/kaggle/ one notebook per batch of runs, dated
+scripts/          dataset download and splits, feature extraction, early experiments
+tests/            pytest suite (CPU)
+docs/             architecture notes, hardware notes, timeline, thesis (LaTeX)
+wandb-runs/       W&B export script and run index
 ```
+
+The first design (one Gaussian per task and a CVAE generator, `experiments/stage1_*/run.py`) did worse than no replay and was replaced by the per-class traces; its code is kept for the record.
 
 ---
 
@@ -533,7 +397,7 @@ wandb login   # paste API key from https://wandb.ai/authorize
 ```
 
 **Tests fail with `NotImplementedError`**  
-That module stub has not been implemented yet. Check the owner column in the package layout and coordinate with the responsible team member.
+That module stub was never implemented (some first-design and Stage 2 modules are placeholders).
 
 ---
 

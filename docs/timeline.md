@@ -23,3 +23,5 @@ Copied from the proposal; update this as reality shifts. Use this as the source 
 ## Tracking
 
 Add notes here (or in `lit-review/meetings/` / `lit-review/daily/`) as milestones slip or re-order. Don't silently edit the table above — strike through and annotate so the history of how the plan evolved is legible.
+
+- **2026-12-22.** Stage 1 is done, about three months later than planned. The method changed from per-task statistics with a CVAE generator to per-class PPCA traces, a drift map and a sleep phase that retrains a copy of the head. Final results: CIFAR-100 62.3 → 74.7 AA over Mamba-CL (Inf-SSM's protocol), 80.0 → 83.7 (Mamba-CL's protocol), ImageNet-R 68.8 → 73.1, Caltech-256 72.3 → 87.9 (one seed), and Inf-SSM on ImageNet-R 32.0 → 56.6. The Stage 1 target "~8–10% over Mamba-CL" was met only in Inf-SSM's protocol. Paper and thesis are written. Stage 2 (Jetson Orin NX, Go2 Edu) has not started.

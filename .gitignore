@@ -75,6 +75,7 @@ lit-review/.trash/
 *.fls
 *.fdb_latexmk
 docs/progress-reports/
+/progress-reports/
 docs/proposal/*.py
 docs/proposal/_review/
 docs/proposal/Group07_Milestone_1_2026-04-17.docx
