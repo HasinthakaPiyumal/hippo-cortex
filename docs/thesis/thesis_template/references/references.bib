@@ -50,23 +50,6 @@
   keywords = {Computer Science - Machine Learning}
 }
 
-@misc{daoTransformersAreSSMs2024a,
-  title = {Transformers Are {SSMs}: {Generalized Models} and {Efficient Algorithms Through Structured State Space Duality}},
-  shorttitle = {Transformers Are {SSMs}},
-  author = {Dao, Tri and Gu, Albert},
-  year = {2024},
-  month = may,
-  number = {arXiv:2405.21060},
-  eprint = {2405.21060},
-  primaryclass = {cs.LG},
-  publisher = {arXiv},
-  doi = {10.48550/arXiv.2405.21060},
-  urldate = {2026-07-07},
-  abstract = {While Transformers have been the main architecture behind deep learning's success in language modeling, state-space models (SSMs) such as Mamba have recently been shown to match or outperform Transformers at small to medium scale. We show that these families of models are actually quite closely related, and develop a rich framework of theoretical connections between SSMs and variants of attention, connected through various decompositions of a well-studied class of structured semiseparable matrices. Our state space duality (SSD) framework allows us to design a new architecture (Mamba-2) whose core layer is an a refinement of Mamba's selective SSM that is 2-8X faster, while continuing to be competitive with Transformers on language modeling.},
-  archiveprefix = {arXiv},
-  keywords = {Computer Science - Machine Learning}
-}
-
 @inproceedings{guEfficientlyModelingLong2022,
   title = {Efficiently {Modeling Long Sequences} with {Structured State Spaces}},
   booktitle = {International Conference on Learning Representations (ICLR)},
@@ -100,7 +83,9 @@
   title = {On the {Parameterization} and {Initialization} of {Diagonal State Space Models}},
   author = {Gu, Albert and Gupta, Ankit and Goel, Karan and Re, Christopher},
   year = {2022},
-  journal = {arXiv preprint arXiv:2206.11893},
+  journal = {Advances in Neural Information Processing Systems},
+  volume = {35},
+  pages = {35971--35983},
   abstract = {State space models (SSM) have recently been shown to be very effective as a deep learning layer as a promising alternative to sequence models such as RNNs, CNNs, or Transformers. The first version to show this potential was the S4 model, which is particularly effective on tasks involving long-range dependencies by using a prescribed state matrix called the HiPPO matrix. While this has an interpretable mathematical mechanism for modeling long dependencies, it introduces a custom representation and algorithm that can be difficult to implement. On the other hand, a recent variant of S4 called DSS showed that restricting the state matrix to be fully diagonal can still preserve the performance of the original model when using a specific initialization based on approximating S4's matrix. This work seeks to systematically understand how to parameterize and initialize such diagonal state space models. While it follows from classical results that almost all SSMs have an equivalent diagonal form, we show that the initialization is critical for performance. We explain why DSS works mathematically, by showing that the diagonal restriction of S4's matrix surprisingly recovers the same kernel in the limit of infinite state dimension. We also systematically describe various design choices in parameterizing and computing diagonal SSMs, and perform a controlled empirical study ablating the effects of these choices. Our final model S4D is a simple diagonal version of S4 whose kernel computation requires just 2 lines of code and performs comparably to S4 in almost all settings, with state-of-the-art results for image, audio, and medical time-series domains, and averaging 85\% on the Long Range Arena benchmark.},
   langid = {english}
 }
@@ -109,7 +94,9 @@
   title = {Diagonal {State Spaces} Are as {Effective} as {Structured State Spaces}},
   author = {Gupta, Ankit and Gu, Albert and Berant, Jonathan},
   year = {2022},
-  journal = {arXiv preprint arXiv:2203.14323},
+  journal = {Advances in Neural Information Processing Systems},
+  volume = {35},
+  pages = {22982--22994},
   abstract = {Modeling long range dependencies in sequential data is a fundamental step towards attaining human-level performance in many modalities such as text, vision, audio and video. While attention-based models are a popular and effective choice in modeling short-range interactions, their performance on tasks requiring long range reasoning has been largely inadequate. In an exciting result, Gu et al. (2022) proposed the Structured State Space (S4) architecture delivering large gains over state-of-the-art models on several long-range tasks across various modalities. The core proposition of S4 is the parameterization of state matrices via a diagonal plus low rank structure, allowing efficient computation. In this work, we show that one can match the performance of S4 even without the low rank correction and thus assuming the state matrices to be diagonal. Our Diagonal State Space (DSS) model matches the performance of S4 on Long Range Arena tasks, speech classification on Speech Commands dataset, while being conceptually simpler and straightforward to implement.},
   langid = {english}
 }
@@ -150,7 +137,7 @@
   title = {A Continual Learning Survey: {Defying} Forgetting in Classification Tasks},
   shorttitle = {A Continual Learning Survey},
   author = {Lange, Matthias De and Aljundi, Rahaf and Masana, Marc and Parisot, Sarah and Jia, Xu and Leonardis, Ales and Slabaugh, Gregory and Tuytelaars, Tinne},
-  year = 2021,
+  year = 2022,
   journal = {IEEE Transactions on Pattern Analysis and Machine Intelligence},
   volume = {44},
   number = {7},
@@ -163,16 +150,14 @@
   keywords = {Computer Science - Computer Vision and Pattern Recognition,notion,Statistics - Machine Learning}
 }
 
-@misc{leeExemplarFreeContinualLearning2026,
+@inproceedings{leeExemplarFreeContinualLearning2026,
   title = {Exemplar-{Free Continual Learning} for {State Space Models}},
-  howpublished = {arXiv preprint arXiv:2505.18604},
   author = {Lee, Isaac Ning and Mahmoodi, Leila and Le, Trung and Harandi, Mehrtash},
   year = {2026},
-  month = mar,
-  number = {arXiv:2505.18604},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  pages = {24924--24934},
   eprint = {2505.18604},
   primaryclass = {cs},
-  publisher = {arXiv},
   doi = {10.48550/arXiv.2505.18604},
   urldate = {2026-04-18},
   abstract = {State-Space Models (SSMs) excel at capturing long-range dependencies with structured recurrence, making them well-suited for sequence modeling. However, their evolving internal states pose challenges in adapting them under Continual Learning (CL). This is particularly difficult in exemplar-free settings, where the absence of prior data leaves updates to the dynamic SSM states unconstrained, resulting in catastrophic forgetting. To address this, we propose Inf-SSM, a novel and simple geometry-aware regularization method that utilizes the geometry of the infinite-dimensional Grassmannian to constrain state evolution during CL. Unlike classical continual learning methods that constrain weight updates, Inf-SSM regularizes the infinite-horizon evolution of SSMs encoded in their extended observability subspace. We show that enforcing this regularization requires solving a matrix equation known as the Sylvester equation, which typically incurs O(n^3) complexity. We develop a O(n^2) solution by exploiting the structure and properties of SSMs. This leads to an efficient regularization mechanism that can be seamlessly integrated into existing CL methods. Comprehensive experiments on challenging benchmarks, including ImageNet-R and Caltech-256, demonstrate a significant reduction in forgetting while improving accuracy across sequential tasks.},
@@ -186,7 +171,7 @@
   year = {2024},
   journal = {Advances in Neural Information Processing Systems},
   volume = {37},
-  pages = {11483--11493},
+  pages = {7878--7901},
   abstract = {Existing prompt-tuning methods have demonstrated impressive performances in continual learning (CL), by selecting and updating relevant prompts in the visiontransformer models. On the contrary, this paper aims to learn each task by tuning the prompts in the direction orthogonal to the subspace spanned by previous tasks' features, so as to ensure no interference on tasks that have been learned to overcome catastrophic forgetting in CL. However, different from the orthogonal projection in the traditional CNN architecture, the prompt gradient orthogonal projection in the ViT architecture shows completely different and greater challenges, i.e., 1) the highorder and non-linear self-attention operation; 2) the drift of prompt distribution brought by the LayerNorm in the transformer block. Theoretically, we have finally deduced two consistency conditions to achieve the prompt gradient orthogonal projection, which provide a theoretical guarantee of eliminating interference on previously learned knowledge via the self-attention mechanism in visual prompt tuning. In practice, an effective null-space-based approximation solution has been proposed to implement the prompt gradient orthogonal projection. Extensive experimental results demonstrate the effectiveness of anti-forgetting on four classincremental benchmarks with diverse pre-trained baseline models, and our approach achieves superior performances to state-of-the-art methods. Our code is available at https://github.com/zugexiaodui/VPTinNSforCL .},
   langid = {english}
 }
@@ -235,6 +220,7 @@
   year = {2024},
   journal = {Advances in Neural Information Processing Systems},
   volume = {37},
+  pages = {25913--25937},
   abstract = {Modality differences have led to the development of heterogeneous architectures for vision and language models. While images typically require 2D non-causal modeling, texts utilize 1D causal modeling. This distinction poses significant challenges in constructing unified multi-modal models. This paper explores the feasibility of representing images using 1D causal modeling. We identify an "over-focus" issue in existing 1D causal vision models, where attention overly concentrates on a small proportion of visual tokens. The issue of "over-focus" hinders the model's ability to extract diverse visual features and to receive effective gradients for optimization. To address this, we propose De-focus Attention Networks, which employ learnable bandpass filters to create varied attention patterns. During training, large and scheduled drop path rates, and an auxiliary loss on globally pooled features for global understanding tasks are introduced. These two strategies encourage the model to attend to a broader range of tokens and enhance network optimization. Extensive experiments validate the efficacy of our approach, demonstrating that 1D causal visual representation can perform comparably to 2D non-causal representation in tasks such as global perception, dense prediction, and multi-modal understanding. Code shall be released.},
   langid = {english}
 }
@@ -262,9 +248,12 @@
   shorttitle = {A {Comprehensive Survey} of {Continual Learning}},
   author = {Wang, Liyuan and Zhang, Xingxing and Su, Hang and Zhu, Jun},
   year = {2024},
+  volume = {46},
+  number = {8},
+  pages = {5362--5383},
   eprint = {2302.00487},
   primaryclass = {cs.LG},
-  doi = {10.48550/arXiv.2302.00487},
+  doi = {10.1109/TPAMI.2024.3367329},
   urldate = {2026-07-07},
   abstract = {To cope with real-world dynamics, an intelligent system needs to incrementally acquire, update, accumulate, and exploit knowledge throughout its lifetime. This ability, known as continual learning, provides a foundation for AI systems to develop themselves adaptively. In a general sense, continual learning is explicitly limited by catastrophic forgetting, where learning a new task usually results in a dramatic performance degradation of the old tasks. Beyond this, increasingly numerous advances have emerged in recent years that largely extend the understanding and application of continual learning. The growing and widespread interest in this direction demonstrates its realistic significance as well as complexity. In this work, we present a comprehensive survey of continual learning, seeking to bridge the basic settings, theoretical foundations, representative methods, and practical applications. Based on existing theoretical and empirical results, we summarize the general objectives of continual learning as ensuring a proper stability-plasticity trade-off and an adequate intra/inter-task generalizability in the context of resource efficiency. Then we provide a state-of-the-art and elaborated taxonomy, extensively analyzing how representative methods address continual learning, and how they are adapted to particular challenges in realistic applications. Through an in-depth discussion of promising directions, we believe that such a holistic perspective can greatly facilitate subsequent exploration in this field and beyond.},
   archiveprefix = {arXiv},
@@ -303,10 +292,9 @@
 
 @inproceedings{riemer2019learning,
   title={Learning to Learn without Forgetting by Maximizing Transfer and Minimizing Interference},
-  author={Riemer, Matthew and Cases, Ignacio and Ajemian, Robert and Moe, Miao and Ghosh, Anant and Belmont, Yves and Losada, Irina and Geva, Mor and Neal, Robert},
+  author={Riemer, Matthew and Cases, Ignacio and Ajemian, Robert and Liu, Miao and Rish, Irina and Tu, Yuhai and Tesauro, Gerald},
   booktitle={International Conference on Learning Representations (ICLR)},
-  year={2019},
-  url={https://openreview.net/forum?id=B1gTShA5tX}
+  year={2019}
 }
 
 
@@ -469,12 +457,13 @@
   year      = {2024}
 }
 
-@article{wu2025semdrift,
+@inproceedings{wu2025semdrift,
   title   = {Navigating Semantic Drift in Task-Agnostic Class-Incremental Learning},
   author  = {Wu, Fangwen and Cheng, Lechao and Tang, Shengeng and Zhu, Xiaofeng and Fang, Chaowei and Zhang, Dingwen and Wang, Meng},
-  journal = {arXiv preprint arXiv:2502.07560},
+  booktitle = {International Conference on Machine Learning (ICML)},
+  pages   = {67172--67183},
   year    = {2025}
-} % verify venue
+} 
 
 @article{li2017lwf,
   title   = {Learning without Forgetting},
@@ -519,5 +508,20 @@
   author  = {Zhou, Da-Wei and Cai, Zi-Wen and Ye, Han-Jia and Zhan, De-Chuan and Liu, Ziwei},
   journal = {International Journal of Computer Vision},
   year    = {2024},
-  note    = {arXiv:2303.07338}
-} % verify volume/pages
+  volume  = {133},
+  number  = {3},
+  pages   = {1012--1032}
+}
+@techreport{krizhevsky2009cifar,
+  title       = {Learning Multiple Layers of Features from Tiny Images},
+  author      = {Krizhevsky, Alex},
+  institution = {University of Toronto},
+  year        = {2009}
+}
+@techreport{griffin2007caltech,
+  title       = {{Caltech-256} Object Category Dataset},
+  author      = {Griffin, Gregory and Holub, Alex and Perona, Pietro},
+  institution = {California Institute of Technology},
+  number      = {7694},
+  year        = {2007}
+}

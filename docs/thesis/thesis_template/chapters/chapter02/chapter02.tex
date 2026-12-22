@@ -40,7 +40,7 @@ Let $a_{t,j}$ be the accuracy on the test images of task $j$ after the model has
     \end{equation}
     \item \textbf{Forgetting (FM)}: for each old task, how far its accuracy fell from its best value, averaged. Lower is better.
     \begin{equation}
-        FM = \frac{1}{T-1} \sum_{j=1}^{T-1} \max_{j \le t < T} \left(a_{t,j} - a_{T,j}\right)
+        FM = \frac{1}{T-1} \sum_{j=1}^{T-1} \left( \max_{j \le t \le T} a_{t,j} - a_{T,j} \right)
         \label{eq:metric_fm}
     \end{equation}
 \end{itemize}
@@ -209,4 +209,4 @@ Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in
 \section{Chapter Summary}
 \label{sec:lit_review_summary}
 
-Continual learning methods either protect weights, replay old data, or restrict updates to a null space. Mamba-CL brings the null-space idea to Mamba and keeps its features stable, but the shared classifier still forgets. Methods that replay class statistics can fix the classifier without images, and drift compensation can keep those statistics up to date. HippoCortex brings these two ideas to a Mamba backbone, with small low-rank class traces and a drift map that moves both their mean and spread. Chapter~\ref{chap:methodology} describes how.
+Continual learning methods either protect weights, replay old data, or restrict updates to a null space. Mamba-CL brings the null-space idea to Mamba and keeps its features stable, but its shared classifier still favours the newest classes. Methods that replay class statistics can fix the classifier without images, and drift compensation can keep those statistics up to date. HippoCortex brings these two ideas to a Mamba backbone, with small low-rank class traces and a drift map that moves both their mean and spread. Chapter~\ref{chap:methodology} describes how.
