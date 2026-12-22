@@ -22,19 +22,19 @@ Our idea comes from the brain. During the day, the hippocampus quickly records n
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter01/figures/research_framework.tex}
-    \caption{The HippoCortex loop. The awake phase learns a new task. Small traces of each class are saved, old traces are moved to match the changed model, and a short sleep phase replays them to retrain a copy of the classifier.}
+    \caption[The HippoCortex loop]{The HippoCortex loop. The awake phase learns a new task. Old traces are moved to match the changed model, small traces of the new classes are saved, and a short sleep phase replays them to retrain a copy of the classifier.}
     \label{fig:research_framework}
 \end{figure}
 
 \section{Problem Statement}
 \label{sec:problem_statement}
 
-We started by running Mamba-CL on CIFAR-100 split into ten tasks, in the training setup of Inf-SSM that we later used to compare all methods (Section~\ref{sec:data_collection}). Its result showed us where the real problem is (Figure~\ref{fig:til_cil}). When the model is told which task an image comes from (task-incremental accuracy, TIL), it still classifies 96.5\% of the test images correctly after all ten tasks. When it is not told (class-incremental accuracy, CIL), it gets only 62.3\% right.
+We started by running Mamba-CL on CIFAR-100 split into ten tasks, in the training setup of Inf-SSM that we later used to compare all methods (Section~\ref{sec:data_collection}). Its result showed where the problem lies (Figure~\ref{fig:til_cil}). When the model is told which task an image comes from (task-incremental accuracy, TIL), it still classifies 96.5\% of the test images correctly after all ten tasks. When it is not told (class-incremental accuracy, CIL), it gets only 62.3\% right.
 
 \begin{figure}[ht]
     \centering
     \includegraphics[width=0.72\linewidth]{fig_til_cil}
-    \caption{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), in Inf-SSM's training setup, mean of three runs. The large gap means that the features still separate the classes, but the classifier cannot choose between tasks.}
+    \caption[Mamba-CL's accuracy with and without the task given]{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), in Inf-SSM's training setup, mean of three runs; error bars show one standard deviation. The large gap means that the features still separate the classes, but the classifier cannot choose between tasks.}
     \label{fig:til_cil}
 \end{figure}
 
@@ -57,7 +57,6 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
     \item \textbf{O3:} Build a sleep phase that replays these traces to retrain the classifier after each task.
     \item \textbf{O4:} Keep the traces up to date as the backbone keeps changing.
     \item \textbf{O5:} Test the method on CIFAR-100, ImageNet-R and Caltech-256, in both methods' training setups, over several random seeds and on longer task sequences, and add it to a second learner, Inf-SSM, to check that it works as a plug-in.
-    \item \textbf{O6 (Stage 2):} Prepare the method for the Unitree Go2 Edu robot and its Jetson Orin NX computer.
 \end{enumerate}
 
 \section{Research Questions}
@@ -93,7 +92,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
     \item The Caltech-256 runs, the 20-task runs, the run without null-space projection and some diagnostic runs use one seed, and all CIFAR-100 seeds share one class order.
     \item We store per-class feature statistics. Inf-SSM's own setting is stricter and does not allow this.
     \item The best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. We did not test a fixed epoch.
-    \item The method has not yet been run on the robot or the Jetson computer. This is Stage 2 of the project.
+    \item The method has not been run on robot hardware. Memory and time were measured on a training GPU.
 \end{itemize}
 
 \section{Significance of the Study}
@@ -101,9 +100,9 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 
 \begin{itemize}
     \item \textbf{A clear diagnosis.} We show, with numbers, that a Mamba continual learner keeps its features but loses its classifier. This tells future work where to look.
-    \item \textbf{A cheap plug-in fix.} The sleep phase needs 2.8\,MB for 100 classes, stores no images, and takes under a minute per task. It does not change how the backbone is trained, and it improved both Mamba methods.
+    \item \textbf{A low-cost plug-in fix.} The sleep phase needs 2.8\,MB for 100 classes, stores no images, and takes under a minute per task. It does not change how the backbone is trained, and it improved both Mamba methods.
     \item \textbf{When to correct drift.} The value of the drift map grows with how far the backbone drifts: small with Mamba-CL, essential with Inf-SSM. This tells practitioners when drift correction is worth its cost.
-    \item \textbf{Honest limits.} We also show where the method falls short: the newest task gets weaker, on long sequences the drift map stops helping, and on CIFAR-100 a frozen backbone with the same sleep phase comes close. These results point to the next steps.
+    \item \textbf{Known limits.} We also show where the method falls short: the newest task gets weaker, on long sequences the drift map stops helping, and on CIFAR-100 a frozen backbone with the same sleep phase comes close. These results point to the next steps.
 \end{itemize}
 
 \section{Thesis Organization}

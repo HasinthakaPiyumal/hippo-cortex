@@ -17,6 +17,7 @@
 
 @misc{chengMambaCLOptimizingSelective2025,
   title = {Mamba-{CL}: {Optimizing Selective State Space Model} in {Null Space} for {Continual Learning}},
+  howpublished = {arXiv preprint arXiv:2411.15469},
   shorttitle = {Mamba-{CL}},
   author = {Cheng, De and Lu, Yue and He, Lingfeng and Zhang, Shizhou and Yang, Xi and Wang, Nannan and Gao, Xinbo},
   year = {2025},
@@ -66,15 +67,13 @@
   keywords = {Computer Science - Machine Learning}
 }
 
-@misc{guEfficientlyModelingLong2022,
+@inproceedings{guEfficientlyModelingLong2022,
   title = {Efficiently {Modeling Long Sequences} with {Structured State Spaces}},
+  booktitle = {International Conference on Learning Representations (ICLR)},
   author = {Gu, Albert and Goel, Karan and R{\'e}, Christopher},
   year = {2022},
-  month = aug,
-  number = {arXiv:2111.00396},
   eprint = {2111.00396},
   primaryclass = {cs.LG},
-  publisher = {arXiv},
   doi = {10.48550/arXiv.2111.00396},
   urldate = {2026-07-07},
   abstract = {A central goal of sequence modeling is designing a single principled model that can address sequence data across a range of modalities and tasks, particularly on long-range dependencies. Although conventional models including RNNs, CNNs, and Transformers have specialized variants for capturing long dependencies, they still struggle to scale to very long sequences of $10000$ or more steps. A promising recent approach proposed modeling sequences by simulating the fundamental state space model, and showed that for appropriate choices of the state matrix, this system could handle long-range dependencies mathematically and empirically. However, this method has prohibitive computation and memory requirements, rendering it infeasible as a general sequence modeling solution. We propose the Structured State Space sequence model (S4) based on a new parameterization for the SSM, and show that it can be computed much more efficiently than prior approaches while preserving their theoretical strengths. Our technique involves conditioning A with a low-rank correction, allowing it to be diagonalized stably and reducing the SSM to the well-studied computation of a Cauchy kernel. S4 achieves strong empirical results across a diverse range of established benchmarks, including (i) 91\% accuracy on sequential CIFAR-10 with no data augmentation or auxiliary losses, on par with a larger 2-D ResNet, (ii) substantially closing the gap to Transformers on image and language modeling tasks, while performing generation $60\times$ faster (iii) SoTA on every task from the Long Range Arena benchmark, including solving the challenging Path-X task of length 16k that all prior work fails on, while being as efficient as all competitors.},
@@ -82,16 +81,14 @@
   keywords = {Computer Science - Machine Learning}
 }
 
-@misc{guMambaLinearTimeSequence2024,
+@inproceedings{guMambaLinearTimeSequence2024,
   title = {Mamba: {Linear-Time Sequence Modeling} with {Selective State Spaces}},
+  booktitle = {Conference on Language Modeling (COLM)},
   shorttitle = {Mamba},
   author = {Gu, Albert and Dao, Tri},
   year = {2024},
-  month = may,
-  number = {arXiv:2312.00752},
   eprint = {2312.00752},
   primaryclass = {cs},
-  publisher = {arXiv},
   doi = {10.48550/arXiv.2312.00752},
   urldate = {2026-04-17},
   abstract = {Foundation models, now powering most of the exciting applications in deep learning, are almost universally based on the Transformer architecture and its core attention module. Many subquadratic-time architectures such as linear attention, gated convolution and recurrent models, and structured state space models (SSMs) have been developed to address Transformers' computational inefficiency on long sequences, but they have not performed as well as attention on important modalities such as language. We identify that a key weakness of such models is their inability to perform content-based reasoning, and make several improvements. First, simply letting the SSM parameters be functions of the input addresses their weakness with discrete modalities, allowing the model to selectively propagate or forget information along the sequence length dimension depending on the current token. Second, even though this change prevents the use of efficient convolutions, we design a hardware-aware parallel algorithm in recurrent mode. We integrate these selective SSMs into a simplified end-to-end neural network architecture without attention or even MLP blocks (Mamba). Mamba enjoys fast inference (5x higher throughput than Transformers) and linear scaling in sequence length, and its performance improves on real data up to million-length sequences. As a general sequence model backbone, Mamba achieves state-of-the-art performance across several modalities such as language, audio, and genomics. On language modeling, our Mamba-3B model outperforms Transformers of the same size and matches Transformers twice its size, both in pretraining and downstream evaluation.},
@@ -120,7 +117,7 @@
 @inproceedings{hendrycksManyFacesRobustness2021,
   title = {The {Many Faces} of {Robustness}: {A Critical Analysis} of {Out-of-Distribution Generalization}},
   shorttitle = {The {Many Faces} of {Robustness}},
-  booktitle = {2021 {IEEE}/{CVF International Conference} on {Computer Vision} ({ICCV})},
+  booktitle = {IEEE/CVF International Conference on Computer Vision (ICCV)},
   author = {Hendrycks, Dan and Basart, Steven and Mu, Norman and Kadavath, Saurav and Wang, Frank and Dorundo, Evan and Desai, Rahul and Zhu, Tyler and Parajuli, Samyak and Guo, Mike and Song, Dawn and Steinhardt, Jacob and Gilmer, Justin},
   year = 2021,
   month = oct,
@@ -168,6 +165,7 @@
 
 @misc{leeExemplarFreeContinualLearning2026,
   title = {Exemplar-{Free Continual Learning} for {State Space Models}},
+  howpublished = {arXiv preprint arXiv:2505.18604},
   author = {Lee, Isaac Ning and Mahmoodi, Leila and Le, Trung and Harandi, Mehrtash},
   year = {2026},
   month = mar,
@@ -193,15 +191,13 @@
   langid = {english}
 }
 
-@misc{sahaGradientProjectionMemory2021,
+@inproceedings{sahaGradientProjectionMemory2021,
   title = {Gradient {Projection Memory} for {Continual Learning}},
+  booktitle = {International Conference on Learning Representations (ICLR)},
   author = {Saha, Gobinda and Garg, Isha and Roy, Kaushik},
   year = 2021,
-  month = mar,
-  number = {arXiv:2103.09762},
   eprint = {2103.09762},
   primaryclass = {cs},
-  publisher = {arXiv},
   doi = {10.48550/arXiv.2103.09762},
   urldate = {2026-04-18},
   abstract = {The ability to learn continually without forgetting the past tasks is a desired attribute for artificial learning systems. Existing approaches to enable such learning in artificial neural networks usually rely on network growth, importance based weight update or replay of old data from the memory. In contrast, we propose a novel approach where a neural network learns new tasks by taking gradient steps in the orthogonal direction to the gradient subspaces deemed important for the past tasks. We find the bases of these subspaces by analyzing network representations (activations) after learning each task with Singular Value Decomposition (SVD) in a single shot manner and store them in the memory as Gradient Projection Memory (GPM). With qualitative and quantitative analyses, we show that such orthogonal gradient descent induces minimum to no interference with the past tasks, thereby mitigates forgetting. We evaluate our algorithm on diverse image classification datasets with short and long sequences of tasks and report better or on-par performance compared to the state-of-the-art approaches.},
@@ -211,7 +207,7 @@
 
 @inproceedings{shinContinualLearningDeep2017,
   title = {Continual {Learning} with {Deep Generative Replay}},
-  booktitle = {Advances in {Neural Information Processing Systems}},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
   author = {Shin, Hanul and Lee, Jung Kwon and Kim, Jaehong and Kim, Jiwon},
   year = 2017,
   volume = {30},
@@ -223,7 +219,7 @@
 
 @inproceedings{sohnLearningStructuredOutput2015,
   title = {Learning {Structured Output Representation} Using {Deep Conditional Generative Models}},
-  booktitle = {Advances in {Neural Information Processing Systems}},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
   author = {Sohn, Kihyuk and Lee, Honglak and Yan, Xinchen},
   year = 2015,
   volume = {28},
@@ -245,6 +241,7 @@
 
 @misc{venThreeScenariosContinual2019,
   title = {Three Scenarios for Continual Learning},
+  howpublished = {arXiv preprint arXiv:1904.07734},
   author = {van de Ven, Gido M. and Tolias, Andreas S.},
   year = 2019,
   month = apr,
@@ -259,16 +256,14 @@
   keywords = {Computer Science - Artificial Intelligence,Computer Science - Computer Vision and Pattern Recognition,Computer Science - Machine Learning,Statistics - Machine Learning}
 }
 
-@misc{wangComprehensiveSurveyContinual2024,
+@article{wangComprehensiveSurveyContinual2024,
   title = {A {Comprehensive Survey} of {Continual Learning}: {Theory}, {Method} and {Application}},
+  journal = {IEEE Transactions on Pattern Analysis and Machine Intelligence},
   shorttitle = {A {Comprehensive Survey} of {Continual Learning}},
   author = {Wang, Liyuan and Zhang, Xingxing and Su, Hang and Zhu, Jun},
   year = {2024},
-  month = feb,
-  number = {arXiv:2302.00487},
   eprint = {2302.00487},
   primaryclass = {cs.LG},
-  publisher = {arXiv},
   doi = {10.48550/arXiv.2302.00487},
   urldate = {2026-07-07},
   abstract = {To cope with real-world dynamics, an intelligent system needs to incrementally acquire, update, accumulate, and exploit knowledge throughout its lifetime. This ability, known as continual learning, provides a foundation for AI systems to develop themselves adaptively. In a general sense, continual learning is explicitly limited by catastrophic forgetting, where learning a new task usually results in a dramatic performance degradation of the old tasks. Beyond this, increasingly numerous advances have emerged in recent years that largely extend the understanding and application of continual learning. The growing and widespread interest in this direction demonstrates its realistic significance as well as complexity. In this work, we present a comprehensive survey of continual learning, seeking to bridge the basic settings, theoretical foundations, representative methods, and practical applications. Based on existing theoretical and empirical results, we summarize the general objectives of continual learning as ensuring a proper stability-plasticity trade-off and an adequate intra/inter-task generalizability in the context of resource efficiency. Then we provide a state-of-the-art and elaborated taxonomy, extensively analyzing how representative methods address continual learning, and how they are adapted to particular challenges in realistic applications. Through an in-depth discussion of promising directions, we believe that such a holistic perspective can greatly facilitate subsequent exploration in this field and beyond.},
@@ -278,7 +273,7 @@
 
 @inproceedings{wangTrainingNetworksNull2021,
   title = {Training {Networks} in {Null Space} of {Feature Covariance} for {Continual Learning}},
-  booktitle = {2021 {IEEE}/{CVF Conference} on {Computer Vision} and {Pattern Recognition} ({CVPR})},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
   author = {Wang, Shipeng and Li, Xiaorong and Sun, Jian and Xu, Zongben},
   year = 2021,
   month = jun,
@@ -291,16 +286,14 @@
   isbn = {978-1-6654-4509-2}
 }
 
-@misc{zhuVisionMambaEfficient2024,
+@inproceedings{zhuVisionMambaEfficient2024,
   title = {Vision {Mamba}: {Efficient Visual Representation Learning} with {Bidirectional State Space Model}},
+  booktitle = {International Conference on Machine Learning (ICML)},
   shorttitle = {Vision {Mamba}},
   author = {Zhu, Lianghui and Liao, Bencheng and Zhang, Qian and Wang, Xinglong and Liu, Wenyu and Wang, Xinggang},
   year = {2024},
-  month = nov,
-  number = {arXiv:2401.09417},
   eprint = {2401.09417},
   primaryclass = {cs.CV},
-  publisher = {arXiv},
   doi = {10.48550/arXiv.2401.09417},
   urldate = {2026-07-07},
   abstract = {Recently the state space models (SSMs) with efficient hardware-aware designs, i.e., the Mamba deep learning model, have shown great potential for long sequence modeling. Meanwhile building efficient and generic vision backbones purely upon SSMs is an appealing direction. However, representing visual data is challenging for SSMs due to the position-sensitivity of visual data and the requirement of global context for visual understanding. In this paper, we show that the reliance on self-attention for visual representation learning is not necessary and propose a new generic vision backbone with bidirectional Mamba blocks (Vim), which marks the image sequences with position embeddings and compresses the visual representation with bidirectional state space models. On ImageNet classification, COCO object detection, and ADE20k semantic segmentation tasks, Vim achieves higher performance compared to well-established vision transformers like DeiT, while also demonstrating significantly improved computation \& memory efficiency. For example, Vim is 2.8x faster than DeiT and saves 86.8\% GPU memory when performing batch inference to extract features on images with a resolution of 1248x1248. The results demonstrate that Vim is capable of overcoming the computation \& memory constraints on performing Transformer-style understanding for high-resolution images and it has great potential to be the next-generation backbone for vision foundation models. Code is available at https://github.com/hustvl/Vim.},
@@ -420,7 +413,7 @@
 @inproceedings{zhao2020wa,
   title     = {Maintaining Discrimination and Fairness in Class Incremental Learning},
   author    = {Zhao, Bowen and Xiao, Xi and Gan, Guojun and Zhang, Bin and Xia, Shu-Tao},
-  booktitle = {Proceedings of the IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
   year      = {2020}
 }
 
@@ -437,42 +430,42 @@
 @inproceedings{hou2019lucir,
   title     = {Learning a Unified Classifier Incrementally via Rebalancing},
   author    = {Hou, Saihui and Pan, Xinyu and Loy, Chen Change and Wang, Zilei and Lin, Dahua},
-  booktitle = {CVPR},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
   year      = {2019}
 }
 
 @inproceedings{wu2019bic,
   title     = {Large Scale Incremental Learning},
   author    = {Wu, Yue and Chen, Yinpeng and Wang, Lijuan and Ye, Yuancheng and Liu, Zicheng and Guo, Yandong and Fu, Yun},
-  booktitle = {CVPR},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
   year      = {2019}
 }
 
 @inproceedings{belouadah2019il2m,
   title     = {{IL2M}: Class Incremental Learning With Dual Memory},
   author    = {Belouadah, Eden and Popescu, Adrian},
-  booktitle = {ICCV},
+  booktitle = {IEEE/CVF International Conference on Computer Vision (ICCV)},
   year      = {2019}
 }
 
 @inproceedings{petit2023fetril,
   title     = {{FeTrIL}: Feature Translation for Exemplar-Free Class-Incremental Learning},
   author    = {Petit, Gr{\'e}goire and Popescu, Adrian and Schindler, Hugo and Picard, David and Delezoide, Bertrand},
-  booktitle = {WACV},
+  booktitle = {IEEE/CVF Winter Conference on Applications of Computer Vision (WACV)},
   year      = {2023}
 }
 
 @inproceedings{magistri2024efc,
   title     = {Elastic Feature Consolidation for Cold Start Exemplar-Free Incremental Learning},
   author    = {Magistri, Simone and Trinci, Tomaso and Soutif-Cormerais, Albin and van de Weijer, Joost and Bagdanov, Andrew D.},
-  booktitle = {ICLR},
+  booktitle = {International Conference on Learning Representations (ICLR)},
   year      = {2024}
 }
 
 @inproceedings{rypesc2024adagauss,
   title     = {Task-recency bias strikes back: Adapting covariances in Exemplar-Free Class Incremental Learning},
   author    = {Ryp{e\'s}{\'c}, Grzegorz and Cygert, Sebastian and Trzci{\'n}ski, Tomasz and Twardowski, Bart{\l}omiej},
-  booktitle = {NeurIPS},
+  booktitle = {Advances in Neural Information Processing Systems (NeurIPS)},
   year      = {2024}
 }
 
@@ -496,28 +489,28 @@
 @inproceedings{rebuffi2017icarl,
   title     = {i{CaRL}: Incremental Classifier and Representation Learning},
   author    = {Rebuffi, Sylvestre-Alvise and Kolesnikov, Alexander and Sperl, Georg and Lampert, Christoph H.},
-  booktitle = {CVPR},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
   year      = {2017}
 }
 
 @inproceedings{wang2022l2p,
   title     = {Learning to Prompt for Continual Learning},
   author    = {Wang, Zifeng and Zhang, Zizhao and Lee, Chen-Yu and Zhang, Han and Sun, Ruoxi and Ren, Xiaoqi and Su, Guolong and Perot, Vincent and Dy, Jennifer and Pfister, Tomas},
-  booktitle = {CVPR},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
   year      = {2022}
 }
 
 @inproceedings{wang2022dualprompt,
   title     = {{DualPrompt}: Complementary Prompting for Rehearsal-Free Continual Learning},
   author    = {Wang, Zifeng and Zhang, Zizhao and Ebrahimi, Sayna and Sun, Ruoxi and Zhang, Han and Lee, Chen-Yu and Ren, Xiaoqi and Su, Guolong and Perot, Vincent and Dy, Jennifer and Pfister, Tomas},
-  booktitle = {ECCV},
+  booktitle = {European Conference on Computer Vision (ECCV)},
   year      = {2022}
 }
 
 @inproceedings{smith2023coda,
   title     = {{CODA-Prompt}: {CO}ntinual Decomposed Attention-Based Prompting for Rehearsal-Free Continual Learning},
   author    = {Smith, James Seale and Karlinsky, Leonid and Gutta, Vyshnavi and Cascante-Bonilla, Paola and Kim, Donghyun and Arbelle, Assaf and Panda, Rameswar and Feris, Rogerio and Kira, Zsolt},
-  booktitle = {CVPR},
+  booktitle = {IEEE/CVF Conference on Computer Vision and Pattern Recognition (CVPR)},
   year      = {2023}
 }
 

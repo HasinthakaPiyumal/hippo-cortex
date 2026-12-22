@@ -30,7 +30,7 @@ Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: av
 
 \begin{table}[H]
     \centering
-    \caption{Accuracy (\%) on each task's classes after task 10, CIFAR-100, Inf-SSM's setup, mean of three seeds (numbers behind Figure~\ref{fig:lastrow}).}
+    \caption[Accuracy on each task after task 10]{Accuracy (\%) on each task's classes after task 10, CIFAR-100, Inf-SSM's setup, mean of three seeds (numbers behind Figure~\ref{fig:lastrow}).}
     \label{tab:app_lastrow}
     \small
     \begin{tabular}{lcccccccccc}
@@ -38,6 +38,7 @@ Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: av
         \textbf{Task} & 1 & 2 & 3 & 4 & 5 & 6 & 7 & 8 & 9 & 10 \\
         \midrule
         Mamba-CL & 9.6 & 40.6 & 65.8 & 56.9 & 73.2 & 59.8 & 65.2 & 73.6 & 85.6 & 92.7 \\
+        Sleep replay only & 53.9 & 61.9 & 78.0 & 65.4 & 79.5 & 69.1 & 73.0 & 79.6 & 92.0 & 90.1 \\
         HippoCortex & 54.9 & 69.3 & 83.7 & 73.2 & 83.4 & 78.9 & 80.6 & 80.4 & 84.1 & 58.2 \\
         \bottomrule
     \end{tabular}
@@ -48,7 +49,7 @@ Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: av
 
 \begin{table}[H]
     \centering
-    \caption{Stored traces against the real features under the final backbone (CIFAR-100, after task 10, seeds 0 and 10). Medians over each task's 10 classes of the width (trace of the covariance) and of the distance from the stored mean to the true mean.}
+    \caption[Stored traces against the real features]{Stored traces against the real features under the final backbone (CIFAR-100, after task 10, seeds 0 and 10). Medians over each task's 10 classes of the width (trace of the covariance) and of the distance from the stored mean to the true mean.}
     \label{tab:app_trace}
     \small
     \begin{tabular}{lccccc}
@@ -73,7 +74,7 @@ Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: av
 
 \begin{table}[H]
     \centering
-    \caption{Short diagnostic run (CIFAR-100, Inf-SSM's setup, seed 0): AA after 2 and 3 tasks, and accuracy on task 1 after 3 tasks (numbers behind Figure~\ref{fig:oracle}).}
+    \caption[Short diagnostic run]{Short diagnostic run (CIFAR-100, Inf-SSM's setup, seed 0): AA after 2 and 3 tasks, and accuracy on task 1 after 3 tasks (numbers behind Figure~\ref{fig:oracle}).}
     \label{tab:app_oracle}
     \small
     \begin{tabular}{lccc}
@@ -94,11 +95,11 @@ Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: av
 \section{Statistical Tests}
 \label{sec:app_tests}
 
-Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero.
+Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero. We also run many tests and do not correct for their number, so a single $p$ near 0.05 should not be read as strong evidence.
 
 \begin{table}[H]
     \centering
-    \caption{Paired $t$-tests over three seeds: mean difference in AA and FM (points) and its $p$-value.}
+    \caption[Paired $t$-tests over three seeds]{Paired $t$-tests over three seeds: mean difference in AA and FM (points) and its $p$-value.}
     \label{tab:app_tests}
     \footnotesize
     \setlength{\tabcolsep}{4pt}
@@ -106,16 +107,16 @@ Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and
         \toprule
         \textbf{Setting} & \textbf{Comparison} & \textbf{AA} & \textbf{FM} \\
         \midrule
-        CIFAR-100, Inf-SSM's setup & map vs plain & $+12.36$ ($p=0.0002$) & -- \\
-         & stale vs plain & $+11.94$ ($p=0.001$) & -- \\
+        CIFAR-100, Inf-SSM's setup & map vs plain & $+12.36$ ($p=0.0002$) & $-23.62$ ($p<0.001$) \\
+         & stale vs plain & $+11.94$ ($p=0.001$) & $-12.66$ ($p<0.001$) \\
          & map vs stale & $+0.42$ ($p=0.18$) & $-10.96$ ($p<0.001$) \\
         \midrule
-        CIFAR-100, Mamba-CL's setup & map vs plain & $+3.72$ ($p=0.0001$) & -- \\
+        CIFAR-100, Mamba-CL's setup & map vs plain & $+3.72$ ($p=0.0001$) & $-1.65$ ($p=0.018$) \\
          & stale vs plain & $+3.36$ ($p=0.008$) & $+1.58$ ($p=0.027$) \\
          & map vs stale & $+0.36$ ($p=0.37$) & $-3.23$ ($p=0.013$) \\
         \midrule
-        ImageNet-R, Mamba-CL learner & map vs plain & $+4.30$ ($p=0.045$) & -- \\
-         & stale vs plain & $+3.82$ ($p=0.054$) & -- \\
+        ImageNet-R, Mamba-CL learner & map vs plain & $+4.30$ ($p=0.045$) & $-10.86$ ($p=0.013$) \\
+         & stale vs plain & $+3.82$ ($p=0.054$) & $-2.76$ ($p=0.15$) \\
          & map vs stale & $+0.48$ ($p=0.053$) & $-8.10$ ($p<0.001$) \\
         \midrule
         ImageNet-R, Inf-SSM learner & map vs plain & $+24.60$ ($p=0.007$) & $-34.61$ ($p=0.004$) \\

@@ -9,9 +9,9 @@
 \section{Research Design}
 \label{sec:research_design}
 
-We worked in short cycles: build one part, run it, look at the numbers, and change the design if the numbers said so. The project has two stages. Stage 1, covered in this thesis, builds and tests the learning method on standard image benchmarks. Stage 2 moves it to the Unitree Go2 Edu robot.
+We worked in short cycles: build one part, run it, look at the numbers, and change the design if the numbers said so. This thesis builds and tests the learning method on standard image benchmarks.
 
-Stage 1 went through five steps, and the method changed along the way:
+The work went through five steps, and the method changed along the way:
 \begin{enumerate}
     \item \textbf{Reproduce the baselines.} We ran Mamba-CL and Inf-SSM on the same Vision Mamba backbone and compared our numbers with the published ones.
     \item \textbf{Choose the memory.} On a frozen backbone, where features do not move, we compared ways to store and replay old classes. Our first design, one Gaussian per task with a CVAE generator, did worse than no replay at all. Per-class low-rank traces worked best (Section~\ref{sec:res_trace_choice}).
@@ -25,7 +25,7 @@ Stage 1 went through five steps, and the method changed along the way:
 
 \begin{table}[ht]
     \centering
-    \caption{Hardware and software used in Stage 1.}
+    \caption{Hardware and software used.}
     \label{tab:hardware}
     \footnotesize
     \begin{tabular}{ll}
@@ -37,7 +37,6 @@ Stage 1 went through five steps, and the method changed along the way:
         Language and libraries & Python 3, PyTorch, the official Vim and Mamba code \\
         Experiment tracking & Weights \& Biases (all metrics after every task) \\
         Checkpoints & Hugging Face Hub, so a run can resume after Kaggle's 12-hour limit \\
-        Target robot (Stage 2) & Unitree Go2 Edu with Jetson Orin NX (16\,GB) \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -52,9 +51,16 @@ Figure~\ref{fig:research_framework} in Chapter~\ref{chap:introduction} shows the
     \item \textbf{Awake:} train the backbone and head on the task's images with the base learner (Mamba-CL or Inf-SSM), exactly as it normally trains.
     \item \textbf{Move old traces:} fit a drift map from the old backbone's features to the new backbone's features on this task's images, and use it to move every stored class trace.
     \item \textbf{Save new traces:} compute a trace for each new class from its features.
-    \item \textbf{Sleep:} draw fake features from all traces and use them to retrain a separate copy of the head.
+    \item \textbf{Sleep:} draw synthetic features from all traces and use them to retrain a separate copy of the head.
 \end{enumerate}
-At test time the model uses the backbone with the head copy. The rest of this section explains each step.
+At test time the model uses the backbone with the head copy. Figure~\ref{fig:architecture} shows the parts and how data moves between them. The rest of this section explains each step.
+
+\begin{figure}[ht]
+    \centering
+    \input{chapters/chapter03/figures/architecture.tex}
+    \caption[Parts of HippoCortex]{Parts of HippoCortex for task $t$. Blue: the base learner, which trains as it normally would. Grey and orange: the parts HippoCortex adds. The drift map is fitted on the task's images passed through the old and the new backbone. Dashed grey: the test path, which uses the backbone and the head copy.}
+    \label{fig:architecture}
+\end{figure}
 
 \subsection{Awake phase}
 HippoCortex does not change the awake phase: the base learner trains as it normally would. In most runs this is Mamba-CL \cite{chengMambaCLOptimizingSelective2025}. The gradients of the backbone are projected into the null space of earlier tasks' inputs (Equation~\ref{eq:null_space_projection}), with a threshold $\eta$ that sets how much is protected, and only the selective-scan parameters and the head are trained. The head is trained with cross-entropy on the current task's classes only. In one set of runs the base learner is Inf-SSM \cite{leeExemplarFreeContinualLearning2026}, which trains every parameter with its own regulariser. The sleep phase never changes the backbone or the training head, so the awake learner is the same model as the base method. This also means that one run gives us both the base method's result and the HippoCortex result on the same backbone, which makes the comparison fair.
@@ -64,9 +70,9 @@ For each class $c$ we keep a \emph{trace} instead of its images. Let $\mu_c$ and
 \begin{itemize}
     \item the mean $\mu_c \in \mathbb{R}^{d}$,
     \item the top $k = 16$ directions of the spread $U_c \in \mathbb{R}^{d \times k}$ and their sizes $\lambda_c \in \mathbb{R}^{k}$,
-    \item the leftover variance of each feature, $r_c = \mathrm{diag}\big(\Sigma_c - U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top\big)$, clipped at zero.
+    \item the residual variance of each feature, $r_c = \mathrm{diag}\big(\Sigma_c - U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top\big)$, clipped at zero.
 \end{itemize}
-This is a probabilistic PCA model \cite{tipping1999ppca}. To draw a fake feature for class $c$ we sample two random vectors and combine them:
+This is a probabilistic PCA model \cite{tipping1999ppca}. To draw a synthetic feature for class $c$ we sample two random vectors and combine them:
 \begin{equation}
     \tilde{z} = \mu_c + U_c \big(\sqrt{\lambda_c} \odot e_1\big) + \sqrt{r_c} \odot e_2,
     \qquad e_1 \sim \mathcal{N}(0, I_k),\; e_2 \sim \mathcal{N}(0, I_d).
@@ -80,27 +86,27 @@ After a class's task ends, the backbone keeps learning, so its features keep mov
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter03/figures/drift_idea.tex}
-    \caption{The drift problem. (a) A class's real features have moved since its trace was stored. (b) The drift map moves the trace's mean and shape towards where the class is now.}
+    \caption[The drift problem and the drift map]{The drift problem. (a) A class's real features have moved since its trace was stored. (b) The drift map moves the trace's mean and shape towards where the class is now.}
     \label{fig:drift_idea}
 \end{figure}
 
-Before training task $t$ we pass its training images through the old backbone and keep their features $X = \phi_{t-1}(x)$. After training we pass the same images through the new backbone, $Y = \phi_t(x)$. We then look for a map $z \mapsto zA + b$ that turns $X$ into $Y$. We solve it by ridge regression, pulled towards ``no change'' (the identity matrix $I$). With $X_c$ and $Y_c$ the features minus their means,
+Before training task $t$ we pass its training images through the old backbone and keep their features $X = \phi_{t-1}(x)$. After training we pass the same images through the new backbone, $Y = \phi_t(x)$. Both matrices hold one feature per row. We then look for a map $z \mapsto A^\top z + b$ that turns each row of $X$ into the matching row of $Y$. We solve it by ridge regression, pulled towards ``no change'' (the identity matrix $I$). With $X_c$ and $Y_c$ the features minus their means $\bar{x}$ and $\bar{y}$,
 \begin{equation}
     A = \big(X_c^\top X_c + \lambda I\big)^{-1} \big(X_c^\top Y_c + \lambda I\big),
-    \qquad b = \bar{y} - \bar{x} A,
+    \qquad b = \bar{y} - A^\top \bar{x},
     \label{eq:map}
 \end{equation}
 where $\lambda = \rho \cdot \mathrm{tr}(X_c^\top X_c)/d$ and $\rho = 0.1$. A large $\lambda$ keeps $A$ close to $I$, so if the map is unsure it changes little. This is one matrix solve, with no training loop.
 
 Every old trace is then moved through the map. Both its mean and its covariance move:
 \begin{equation}
-    \mu_c \leftarrow \mu_c A + b, \qquad \Sigma_c \leftarrow A^\top \Sigma_c A,
+    \mu_c \leftarrow A^\top \mu_c + b, \qquad \Sigma_c \leftarrow A^\top \Sigma_c A,
     \label{eq:move}
 \end{equation}
-where $\Sigma_c = U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top + \mathrm{diag}(r_c)$ is rebuilt from the trace, and the result is split again into 16 directions plus leftover variance. Moving the covariance matters because the sleep phase samples from the whole distribution, not just the mean. Methods such as SDC \cite{yu2020sdc} move only the mean. The ridge also keeps the map stable when the current task's features span few directions, and the residual of the fit tells how much of the change the map explains.
+where $\Sigma_c = U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top + \mathrm{diag}(r_c)$ is rebuilt from the trace, and the result is split again into 16 directions plus residual variance. Moving the covariance matters because the sleep phase samples from the whole distribution, not just the mean. Methods such as SDC \cite{yu2020sdc} move only the mean. The ridge also keeps the map stable when the current task's features span few directions, and the residual of the fit tells how much of the change the map explains.
 
 \subsection{Sleep phase}
-After the traces of the new classes are added, the sleep phase trains a \emph{head copy} $W'$. This copy is kept from one sleep to the next. Its rows for the new classes are first copied from the training head $W$. Then it is trained with cross-entropy over all classes seen so far, on 200 fake features per class drawn with Equation~\ref{eq:sample}, for 200 Adam steps with batch size 256 and learning rate $10^{-3}$. This fixed budget covers the replayed set about 26 times after task 1 but only 2.6 times after task 10. The sleep phase needs only the traces: no images and no generator network. One sleep head takes 3 to 4 seconds per task, and all ten heads we compared take 25 to 42 seconds.
+After the traces of the new classes are added, the sleep phase trains a \emph{head copy} $W'$. This copy is kept from one sleep to the next. Its rows for the new classes are first copied from the training head $W$. Then it is trained with cross-entropy over all classes seen so far, on 200 synthetic features per class drawn with Equation~\ref{eq:sample}, for 200 Adam steps with batch size 256 and learning rate $10^{-3}$. This fixed budget covers the replayed set about 26 times after task 1 but only 2.6 times after task 10. The sleep phase needs only the traces: no images and no generator network. One sleep head takes 3 to 4 seconds per task, and all ten heads we compared take 25 to 42 seconds.
 
 We train a copy instead of the training head itself so that the awake phase is never affected. If sleep changed the training head, the next task's training would start from a different head, and we could no longer tell whether a gain came from sleep or from a changed awake phase.
 
@@ -121,11 +127,11 @@ Algorithm~\ref{alg:hippocortex} puts the steps together.
     \EndFor
 \EndIf
 \ForAll{new classes $c \in \mathcal{Y}_t$}
-    \State $\mathcal{T}_c \gets$ trace (mean, 16 directions, leftover variance) of the features of class $c$
+    \State $\mathcal{T}_c \gets$ trace (mean, 16 directions, residual variance) of the features of class $c$
     \State Copy row $c$ of $W$ into $W'$
 \EndFor
 \For{200 steps} \Comment{sleep}
-    \State Draw a batch of fake features from all traces with Equation~\ref{eq:sample}
+    \State Draw a batch of synthetic features from all traces with Equation~\ref{eq:sample}
     \State Update $W'$ with cross-entropy over all seen classes
 \EndFor
 \State \Return $\phi_t$, $W$, $W'$, traces
@@ -165,7 +171,7 @@ Inf-SSM is run separately with the authors' code and settings, but from ImageNet
 
 As class-statistics baselines we evaluate nearest class mean (NCM) and FeCAM \cite{goswami2023fecam} heads, both on a frozen ImageNet Vim-small and on the final backbone of our runs. On the frozen backbone we also run the same sleep phase, which shows how much of the gain needs a continually trained backbone at all.
 
-To find out what limits replay, we also use two \emph{oracles}, which cheat by using real features:
+To find out what limits replay, we also use two \emph{oracles}, which replay real features that a deployed system would not have:
 \begin{itemize}
     \item \textbf{Real stored features:} replay the real training features of each class, as they were when its task ended. This is the best any trace could do without drift correction.
     \item \textbf{Real current features:} replay the real features of all seen classes, recomputed by today's backbone. This is the best replay can do at all.
@@ -177,7 +183,7 @@ We tried ten variants of the sleep head (Section~\ref{sec:res_heads}). To avoid 
 \section{Evaluation}
 \label{sec:testing_strategy}
 
-We report AA, AIA and FM (Section~\ref{sec:metrics}), and TIL, the final accuracy when the model only has to choose inside the true task. FM leaves out the newest task, so a head that gives up the newest task is not penalised by it. We therefore also report \emph{New}, the accuracy on the newest task after the last one. Main results are the mean and standard deviation over three seeds (0, 10 and 100), and we compare heads with a paired $t$-test over seeds. For memory we count the bytes of all stored traces.
+We report AA, AIA and FM (Section~\ref{sec:metrics}), and TIL, the final accuracy when the model only has to choose inside the true task. FM leaves out the newest task, so a head that gives up the newest task is not penalised by it. We therefore also report \emph{New}, the accuracy on the newest task after the last one. Main results are the mean and standard deviation over three seeds (0, 10 and 100), and we compare heads with a paired $t$-test over seeds. Three seeds give these tests little power, and we report many of them without a correction for multiple comparisons, so a single $p$-value near 0.05 is weak evidence on its own. For memory we count the bytes of all stored traces. Some analyses in Chapter~\ref{chap:results} need the final backbone of a run. The final checkpoint of seed 100 in the main CIFAR-100 setting could not be saved, because our checkpoint storage was full, so those analyses use seeds 0 and 10.
 
 \subsection{Testing the code}
 The code has 459 automated unit tests. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase never changes the training head and only trains rows of classes already seen, that the metric code matches hand-computed values, and that the sleep state saved in a checkpoint loads back exactly.
@@ -190,16 +196,18 @@ The code has 459 automated unit tests. They check, among other things, that a fu
     \caption{Main hyperparameters.}
     \label{tab:hyperparams}
     \footnotesize
-    \begin{tabular}{ll}
+    \begin{tabular}{lp{8.6cm}}
         \toprule
         \textbf{Setting} & \textbf{Value} \\
         \midrule
         Backbone & Vim-small, ImageNet weights, feature size 384 \\
         Epochs per task & 40 \\
-        Optimiser (awake) & Adam, learning rate $2\times10^{-4}$ ($50\times$ for the head), batch 128 \\
-        Null-space threshold $\eta$ & 0.95 (CIFAR-100, ImageNet-R 20 tasks), 0.90 (ImageNet-R 10 tasks) \\
+        Optimiser (Mamba-CL learner) & Adam, learning rate $2\times10^{-4}$ ($50\times$ for the head), batch 128 \\
+        Null-space threshold $\eta$ & 0.90 for ImageNet-R in 10 tasks, 0.95 otherwise, as in Mamba-CL's scripts \\
+        Optimiser (Inf-SSM learner) & AdamW, weight decay 0.1, batch 128, the authors' settings \\
+        Inf-SSM learning rate, $\lambda$ & $10^{-5}$ and $3\times10^{4}$ on CIFAR-100, $5\times10^{-4}$ and $2.5\times10^{5}$ on ImageNet-R \\
         Trace rank $k$ & 16 \\
-        Fake features per class & 200 \\
+        Synthetic features per class & 200 \\
         Sleep training & 200 Adam steps, learning rate $10^{-3}$, batch 256 \\
         Drift map ridge $\rho$ & 0.1 \\
         Seeds & 0, 10, 100 \\
@@ -210,4 +218,4 @@ The code has 459 automated unit tests. They check, among other things, that a fu
 \section{Chapter Summary}
 \label{sec:methodology_summary}
 
-HippoCortex keeps the base learner's training unchanged and adds three small steps after each task: move the old class traces with a linear drift map, add traces for the new classes, and retrain a copy of the head on fake features drawn from all traces. The memory is 27.7\,KB per class and no images. Because the backbone is shared, one run gives the base learner, sleep without drift correction, sleep with SDC-style shifts and HippoCortex side by side. Chapter~\ref{chap:results} compares them.
+HippoCortex keeps the base learner's training unchanged and adds three small steps after each task: move the old class traces with a linear drift map, add traces for the new classes, and retrain a copy of the head on synthetic features drawn from all traces. The memory is 27.7\,KB per class and no images. Because the backbone is shared, one run gives the base learner, sleep without drift correction, sleep with SDC-style shifts and HippoCortex side by side. Chapter~\ref{chap:results} compares them.
