@@ -433,6 +433,38 @@ The gain of the map grows with how far the learner lets old classes drift. With 
 
 In practice, with a learner that keeps its features stable, replaying the stored traces is enough for accuracy, and the drift map mainly buys lower forgetting at the cost of the newest task. With a learner whose features move far, the drift map is what makes replay work at all.
 
+\subsection{Should sleep also retrain the backbone?}
+\label{sec:res_latent}
+
+HippoCortex retrains only the head. In the brain, replay is thought to change the cortex itself, so we also tried a deeper sleep, in the style of latent replay \cite{pellegrini2020latent}. Here the traces are stored inside the backbone, at the input of block 19 of 24. During sleep a copy of the upper six blocks and the head is retrained on them. As in the main method, the awake model is not changed. We tried two kinds of trace: class statistics of every token position, and four real latents per class, which would not be allowed in our setting and serve only as a reference. A third head uses the same statistics but retrains only the head, which shows what retraining the blocks adds.
+
+\begin{table}[ht]
+    \centering
+    \caption[Replay into the upper backbone blocks]{Replay into the upper backbone blocks against replay into the head only (CIFAR-100, 10 tasks, Mamba-CL's own setup, seed 0). All rows share one awake run.}
+    \label{tab:latent}
+    \small
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ \\
+        \midrule
+        Mamba-CL & 79.00 & 86.76 & 9.29 \\
+        \midrule
+        \multicolumn{4}{l}{\textit{Sleep retrains the upper six blocks and the head}} \\
+        Token statistics & 76.72 & 85.18 & 21.88 \\
+        Four real latents per class & 76.31 & 84.95 & 21.62 \\
+        \midrule
+        \multicolumn{4}{l}{\textit{Sleep retrains the head only}} \\
+        Token statistics & 81.60 & 87.93 & 14.60 \\
+        Sleep replay only (class traces) & 82.32 & 88.37 & 11.36 \\
+        \textbf{HippoCortex} & \textbf{83.16} & \textbf{89.50} & \textbf{7.61} \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+Retraining the blocks did harm (Table~\ref{tab:latent}). Both versions end below plain Mamba-CL and more than double its forgetting. With the same stored statistics, retraining only the head is 4.9 points better. The retrained blocks favour the newest task: with token statistics it ends at 96.3\%, while the old tasks average 74.5\%. A likely reason is that the sleep phase trains the blocks without the null-space projection, and sees old classes only through a few latents or sampled statistics, but we have not tested this. The token statistics also need over 300\,KB per class, about eleven times a class trace.
+
+This is one seed with one choice of split, learning rate and number of steps, so it does not show that replay into the backbone cannot work. It does show that the simple version is worse than leaving the backbone alone, and it supports our choice to retrain only the head.
+
 \section{Memory and Compute}
 \label{sec:res_cost}
 
