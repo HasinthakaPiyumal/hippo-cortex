@@ -549,3 +549,35 @@ def test_ldc_resid_is_wider_than_the_plain_map_for_every_old_class():
     for c in range(2 * PER):
         tr = {v: sp.ldc[v].store[c][2].sum() + sp.ldc[v].store[c][3].sum() for v in sp.ldc}
         assert tr["class_lowrank_ldc_resid"] > tr["class_lowrank_ldc"], c
+
+
+# ── SLCA-style baseline: full covariance, no drift correction ────────────────
+
+def test_class_full_keeps_the_exact_covariance_and_ignores_drift():
+    x, y = clusters()
+    sp = phase(variants=("class_lowrank", "class_lowrank_ldc", "class_full"))
+    x0, y0 = task(x, y, 0)
+    sp.sleep(x0, y0, trained_head(x, y, 0), 0, PER)
+    x1, y1 = task(x, y, 1)
+    sp.sleep(x1 + 2, y1, trained_head(x, y, 1), PER, 2 * PER, old_feats=x1)  # the backbone moved by +2
+    for c in range(PER):
+        xc = x0[y0 == c]
+        torch.testing.assert_close(sp.full.store[c][0], xc.mean(0), rtol=0, atol=1e-4)
+        torch.testing.assert_close(sp.full.covariance(c), torch.cov(xc.T, correction=0), rtol=1e-3, atol=1e-3)
+    assert (sp.ldc["class_lowrank_ldc"].store[0][0] - sp.full.store[0][0]).norm() > 1  # only HippoCortex follows
+    mem = sp.memory_bytes()
+    assert mem["class_full"] == 4 * 2 * PER * (D + D * (D + 1) // 2) > mem["class_lowrank"]
+
+
+def test_class_full_state_round_trip_and_old_checkpoints():
+    x, y = clusters()
+    sp = phase(variants=("class_lowrank", "class_full"))
+    sp.sleep(*task(x, y, 0), trained_head(x, y, 0), 0, PER)
+    other = phase(variants=("class_lowrank", "class_full"))
+    other.load_state_dict(sp.state_dict())
+    for a, b in zip(sp.replay("class_full"), other.replay("class_full")):
+        torch.testing.assert_close(a, b)
+    old = phase(variants=("class_lowrank",))
+    state = old.state_dict()
+    del state["full"]  # written before class_full existed
+    phase(variants=("class_lowrank",)).load_state_dict(state)

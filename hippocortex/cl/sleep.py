@@ -22,6 +22,9 @@ all of them on the same backbone):
   class_lowrank  mean + the top ``rank`` principal directions of the class covariance + a residual
                  diagonal: probabilistic PCA, a linear-Gaussian generative model (the main method).
                  rank 16: ~7k numbers per class, ~2.6 MB for 100 classes at 384-d.
+  class_full     baseline: mean + the full class covariance, never corrected for drift. This is the classifier
+                 alignment of SLCA (Zhang et al., ICCV 2023) without its logit normalisation, with the same
+                 replay budget as class_lowrank. ~297 KB per class at 384-d against 28 KB for rank 16.
   class_gauss    mean + per-dimension variance (diagonal Gaussian), ~300 KB for 100 classes.
   class_cvae     the diagonal stats refined by a class-conditioned SWRGenerator (CVAE), which is
                  fine-tuned at each sleep on the new classes plus its own replay of the old ones.
@@ -108,7 +111,7 @@ LDC_VARIANTS = {
     "class_lowrank_ldc_resid_half": ("base", "resid_half"),
 }
 RESID_WEIGHTS = {"resid": 1.0, "resid_half": 0.5}
-SLEEP_VARIANTS = ("class_lowrank", "class_gauss", "class_cvae", "class_lowrank_sdc", *LDC_VARIANTS,
+SLEEP_VARIANTS = ("class_lowrank", "class_full", "class_gauss", "class_cvae", "class_lowrank_sdc", *LDC_VARIANTS,
                   "oracle_stale", "oracle_current")
 # synaptic downscaling variants: variant -> (the variant whose trace it replays, how the rows are rescaled)
 NORM_VARIANTS = {
@@ -350,6 +353,7 @@ class SleepPhase:
         self.heads = nn.ModuleDict({v: nn.Linear(feature_dim, n_classes) for v in self.variants}).to(self.device)
         self.diag = DiagStats()
         self.lowrank = LowRankStats(rank)
+        self.full = LowRankStats(feature_dim)  # class_full: every direction, so the covariance is exact
         self.lowrank_sdc = LowRankStats(rank)
         self.sdc_scale = sdc_scale
         self.ldc = {v: LowRankStats(rank) for v in LDC_VARIANTS if v in self.traces}
@@ -417,6 +421,8 @@ class SleepPhase:
             self.diag.update(c, feats[m])
             if "class_lowrank" in self.traces:
                 self.lowrank.update(c, feats[m])
+            if "class_full" in self.traces:
+                self.full.update(c, feats[m])
             if "class_lowrank_sdc" in self.variants:
                 self.lowrank_sdc.update(c, feats[m])
             for st in self.ldc.values():
@@ -512,6 +518,8 @@ class SleepPhase:
         for c in self.seen:
             if variant == "class_lowrank":
                 xs.append(self.lowrank.sample(c, n, self.g))
+            elif variant == "class_full":
+                xs.append(self.full.sample(c, n, self.g))
             elif variant == "class_lowrank_sdc":
                 xs.append(self.lowrank_sdc.sample(c, n, self.g))
             elif variant in self.ldc:
@@ -546,6 +554,9 @@ class SleepPhase:
         out = {}
         if "class_lowrank" in self.traces:
             out["class_lowrank"] = self.lowrank.memory_bytes()
+        if "class_full" in self.traces:  # float32 mean + the upper triangle of the symmetric covariance
+            d = self.feature_dim
+            out["class_full"] = 4 * len(self.full.store) * (d + d * (d + 1) // 2)
         if "class_gauss" in self.variants:
             out["class_gauss"] = self.diag.memory_bytes()
         if self.cvae is not None:
@@ -567,6 +578,7 @@ class SleepPhase:
             "heads": {k: v.cpu() for k, v in self.heads.state_dict().items()},
             "diag": self.diag.state_dict(),
             "lowrank": self.lowrank.state_dict(),
+            "full": self.full.state_dict(),
             "lowrank_sdc": self.lowrank_sdc.state_dict(),
             "ldc": {v: st.state_dict() for v, st in self.ldc.items()},
             "stale": {c: x.cpu() for c, x in self.stale.items()},
@@ -581,6 +593,8 @@ class SleepPhase:
         self.heads.load_state_dict(state["heads"])
         self.diag.load_state_dict(state["diag"], self.device)
         self.lowrank.load_state_dict(state["lowrank"], self.device)
+        if "full" in state:  # not in checkpoints from before class_full
+            self.full.load_state_dict(state["full"], self.device)
         if "lowrank_sdc" in state:
             self.lowrank_sdc.load_state_dict(state["lowrank_sdc"], self.device)
             self.stale = {int(c): x.to(self.device) for c, x in state["stale"].items()}

@@ -255,6 +255,7 @@ class Run:
     def __init__(self) -> None:
         self.val_accum: dict = {}        # accum layout, end-of-task metrics on the validation split (eval transform)
         self.sleep_val_accum: dict = {}  # variant -> the same for each sleep head
+        self.joint: dict | None = None   # --num_tasks 1 (joint training): joint_accuracy() on the test set
 
 
 def rng_state(R: Run) -> dict:
@@ -325,6 +326,8 @@ def write_results(R: Run, t: int) -> None:
     if R.sleep is not None:
         results['sleep'] = {v: summary(R, t, acc) for v, acc in R.sleep_accum.items()}
         results['sleep_memory_bytes'] = R.sleep.memory_bytes()
+    if R.joint is not None:
+        results['joint'] = R.joint
     if len(R.val_accum.get('mean_class_acc', [])) == n:
         # the same metrics on the validation split (held out of training, eval transform): choose the head here, not on test
         results['val'] = {'plain': summary(R, t, R.val_accum),
@@ -337,11 +340,14 @@ def write_results(R: Run, t: int) -> None:
     for v, sv in results.get('sleep', {}).items():
         print(f":: ** sleep {v:<14}: [ AA {sv['AA']:>6.2%} | AIA {sv['AIA']:>6.2%} | FM {sv['FM']:>6.2%} | TIL {sv['TIL']:>6.2%} ] **",
               flush=True)
+    if R.joint is not None:
+        print(f":: ** joint training: AA over {len(R.joint['group_acc'])} class groups {R.joint['AA']:>6.2%} | all test images {R.joint['acc']:>6.2%} **", flush=True)
     print(f":: ** Time so far: {results['elapsed_hours']:.2f} h **", flush=True)
     if R.args.use_wandb:
         import wandb
         wandb.log({'task': t, 'AA': results['avg_acc'], 'AIA': results['avg_inc_acc'], 'FM': results['forgetting'],
                    'TIL_AA': results['til_avg_acc_per_task'][-1],
+                   **({'joint/AA': R.joint['AA'], 'joint/acc': R.joint['acc']} if R.joint is not None else {}),
                    **{f'test/class_{i}_acc': M[t][i] for i in range(n)},
                    **{f'sleep/{v}/{k}': sv[k] for v, sv in results.get('sleep', {}).items() for k in ('AA', 'AIA', 'FM', 'TIL')},
                    **{f'sleep/{v}/class_{i}_acc': sv['acc_matrix'][t][i] for v, sv in results.get('sleep', {}).items()
@@ -523,6 +529,29 @@ def cl_evaluate(R: Run, model: nn.Module, loader: DataLoader, task_id: int, curr
         result['mean_class_acc'] = sum(result[f'class_{i}_acc'] for i in range(task_id + 1)) / (task_id + 1)
         result['mean_task_acc'] = sum(result[f'task_{i}_acc'] for i in range(task_id + 1)) / (task_id + 1)
     return result
+
+
+@torch.no_grad()
+def joint_accuracy(R: Run, model: nn.Module, loader: DataLoader, groups: int = 10) -> dict:
+    """Test accuracy of a jointly trained model (--num_tasks 1), as the mean over `groups` equal class groups.
+
+    With one task, cl_evaluate's AA is the accuracy over all test images, while a 10-task run's AA is the mean of ten
+    per-task accuracies. The two differ when the tasks have different sizes (ImageNet-R). The groups here are the tasks
+    of the 10-task run (natural class order), so 'AA' compares directly with its AA."""
+    assert R.args.nb_classes % groups == 0, f"{R.args.nb_classes} classes do not split into {groups} groups"
+    model.eval()
+    fwd = maybe_parallel(R, model)
+    per = R.args.nb_classes // groups
+    hit, count = torch.zeros(groups), torch.zeros(groups)
+    loader.dataset.set_task(0)
+    for images, target in loader:
+        with torch.autocast(device_type='cuda', dtype=torch.float16, enabled=R.args.use_amp):
+            pred = fwd(images.to(DEVICE, non_blocking=True)).argmax(dim=1).cpu()
+        g = target // per
+        hit += torch.bincount(g[pred == target], minlength=groups)
+        count += torch.bincount(g, minlength=groups)
+    acc = hit / count.clamp_min(1)
+    return {'AA': acc.mean().item(), 'acc': (hit.sum() / count.sum()).item(), 'group_acc': acc.tolist()}
 
 
 def build_optimizer(args, model: nn.Module, lr: float):
@@ -830,6 +859,8 @@ def main():
                 for k, v in res.items():
                     R.sleep_accum[variant].setdefault(k, []).append(v)
         validate(R, model, loader_val_eval, t)
+        if args.num_tasks == 1:
+            R.joint = joint_accuracy(R, model, loader_test)
         print(f"Task [{t + 1}/{args.num_tasks}]:: test " + " ".join(f"T{i + 1}={result[f'class_{i}_acc']:.2%}" for i in range(t + 1)), flush=True)
         write_results(R, t)
         if R.null_space is not None and t + 1 < args.num_tasks:
