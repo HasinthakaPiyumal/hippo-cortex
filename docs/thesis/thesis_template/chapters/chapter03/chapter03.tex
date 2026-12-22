@@ -180,7 +180,7 @@ We tried ten variants of the sleep head (Section~\ref{sec:res_heads}). To avoid 
 We report AA, AIA and FM (Section~\ref{sec:metrics}), and TIL, the final accuracy when the model only has to choose inside the true task. FM leaves out the newest task, so a head that gives up the newest task is not penalised by it. We therefore also report \emph{New}, the accuracy on the newest task after the last one. Main results are the mean and standard deviation over three seeds (0, 10 and 100), and we compare heads with a paired $t$-test over seeds. For memory we count the bytes of all stored traces.
 
 \subsection{Testing the code}
-The code has 421 automated unit tests. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase never changes the training head and only trains rows of classes already seen, that the metric code matches hand-computed values, and that the sleep state saved in a checkpoint loads back exactly.
+The code has 459 automated unit tests. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase never changes the training head and only trains rows of classes already seen, that the metric code matches hand-computed values, and that the sleep state saved in a checkpoint loads back exactly.
 
 \section{Hyperparameters}
 \label{sec:hyperparams}

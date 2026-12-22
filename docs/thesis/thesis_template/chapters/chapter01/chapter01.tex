@@ -29,12 +29,12 @@ Our idea comes from the brain. During the day, the hippocampus quickly records n
 \section{Problem Statement}
 \label{sec:problem_statement}
 
-We started by reproducing Mamba-CL on CIFAR-100 split into ten tasks. Its result showed us where the real problem is (Figure~\ref{fig:til_cil}). When the model is told which task an image comes from (task-incremental accuracy, TIL), it still classifies 96.5\% of the test images correctly after all ten tasks. When it is not told (class-incremental accuracy, CIL), it gets only 62.3\% right.
+We started by running Mamba-CL on CIFAR-100 split into ten tasks, in the training setup of Inf-SSM that we later used to compare all methods (Section~\ref{sec:data_collection}). Its result showed us where the real problem is (Figure~\ref{fig:til_cil}). When the model is told which task an image comes from (task-incremental accuracy, TIL), it still classifies 96.5\% of the test images correctly after all ten tasks. When it is not told (class-incremental accuracy, CIL), it gets only 62.3\% right.
 
 \begin{figure}[ht]
     \centering
     \includegraphics[width=0.72\linewidth]{fig_til_cil}
-    \caption{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), mean of three runs. The large gap means that the features still separate the classes, but the classifier cannot choose between tasks.}
+    \caption{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), in Inf-SSM's training setup, mean of three runs. The large gap means that the features still separate the classes, but the classifier cannot choose between tasks.}
     \label{fig:til_cil}
 \end{figure}
 
