@@ -40,7 +40,7 @@ Let $a_{t,j}$ be the accuracy on the test images of task $j$ after the model has
     \end{equation}
     \item \textbf{Forgetting (FM)}: for each old task, how far its accuracy fell from its best value, averaged. Lower is better.
     \begin{equation}
-        FM = \frac{1}{T-1} \sum_{j=1}^{T-1} \max_{t < T} \left(a_{t,j} - a_{T,j}\right)
+        FM = \frac{1}{T-1} \sum_{j=1}^{T-1} \max_{j \le t < T} \left(a_{t,j} - a_{T,j}\right)
         \label{eq:metric_fm}
     \end{equation}
 \end{itemize}

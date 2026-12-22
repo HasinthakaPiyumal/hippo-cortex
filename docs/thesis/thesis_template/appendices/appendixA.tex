@@ -3,19 +3,23 @@
 \chapter{Source Code}
 \label{app:code}
 
-This appendix shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder. The full code, with its 421 unit tests, is in the project repository.
+This appendix shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder. The full code, with its 459 unit tests, is in the project repository.
 
 \section{Drift Map}
 \label{sec:app_drift}
 
-The drift map of Equation~\ref{eq:map}: one ridge regression towards the identity, solved in closed form.
+The drift map of Equation~\ref{eq:map}: one ridge regression towards the identity, solved in closed form. The code keeps features as rows, so it writes the map as $xA + b$, the row form of $A^\top z + b$. Some long lines are wrapped to fit the page.
 
 \begin{lstlisting}[language=Python, caption={Fitting the drift map.}, label={lst:app_drift}]
-def fit_drift_map(old: Tensor, new: Tensor, ridge: float) -> tuple[Tensor, Tensor]:
+def fit_drift_map(old: Tensor, new: Tensor,
+                  ridge: float) -> tuple[Tensor, Tensor]:
     """
-    Affine map new ~ old @ A + b by least squares with a ridge pulling A toward the identity:
-        A = (Xc^T Xc + lam I)^-1 (Xc^T Yc + lam I),  b = mean(new) - mean(old) @ A,
-    Xc / Yc centred, lam = ridge * trace(Xc^T Xc) / d (so ridge is scale-free).
+    Affine map new ~ old @ A + b by least squares, with a ridge
+    pulling A toward the identity:
+        A = (Xc^T Xc + lam I)^-1 (Xc^T Yc + lam I),
+        b = mean(new) - mean(old) @ A,
+    Xc / Yc centred, lam = ridge * trace(Xc^T Xc) / d
+    (so ridge is scale-free).
     """
     old, new = old.double(), new.double()
     mx, my = old.mean(0), new.mean(0)
@@ -36,14 +40,17 @@ The per-class trace: building it from features, moving it through the drift map 
 
 \begin{lstlisting}[language=Python, caption={The low-rank class trace.}, label={lst:app_trace}]
 class LowRankStats:
-    """Per-class mean, top-k eigenvectors / eigenvalues of the covariance, and the residual diagonal.
+    """Per-class mean, top-k eigenvectors / eigenvalues of the
+    covariance, and the residual diagonal.
 
-    Sampling: mu + U (sqrt(lambda) * z1) + sqrt(residual) * z2, z ~ N(0, I): probabilistic PCA.
+    Sampling: mu + U (sqrt(lambda) * z1) + sqrt(residual) * z2,
+    z ~ N(0, I): probabilistic PCA.
     """
 
     def __init__(self, rank: int) -> None:
         self.rank = rank
-        self.store: dict[int, tuple[Tensor, Tensor, Tensor, Tensor]] = {}
+        self.store: dict[int, tuple[Tensor, Tensor,
+                                    Tensor, Tensor]] = {}
 
     def update(self, c: int, x: Tensor) -> None:
         x = x.float()
@@ -52,12 +59,15 @@ class LowRankStats:
         self._set(c, mu, xc.T @ xc / len(x))
 
     def covariance(self, c: int) -> Tensor:
-        """The covariance the stored trace stands for: U diag(lambda) U^T + diag(residual)."""
+        """The covariance the stored trace stands for:
+        U diag(lambda) U^T + diag(residual)."""
         _, u, lam, resid = self.store[c]
         return (u * lam) @ u.T + torch.diag(resid)
 
-    def transform(self, c: int, a: Tensor, b: Tensor, extra_cov: Tensor | None = None) -> None:
-        """Push class c's trace through x -> x A + b: mean -> mu A + b, covariance -> A^T C A (+ extra_cov),
+    def transform(self, c: int, a: Tensor, b: Tensor,
+                  extra_cov: Tensor | None = None) -> None:
+        """Push class c's trace through x -> x A + b:
+        mean -> mu A + b, covariance -> A^T C A (+ extra_cov),
         re-factored into rank + residual diagonal."""
         mu = self.store[c][0]
         a, b = a.to(mu), b.to(mu)
@@ -67,25 +77,31 @@ class LowRankStats:
         self._set(c, mu @ a + b, (cov + cov.T) / 2)
 
     def move(self, c: int, mu: Tensor, cov_scale: float) -> None:
-        """Set class c's mean to mu and scale its covariance by cov_scale (its shape is kept)."""
+        """Set class c's mean to mu and scale its covariance
+        by cov_scale (its shape is kept)."""
         _, u, lam, resid = self.store[c]
-        self.store[c] = (mu.to(u), u, lam * cov_scale, resid * cov_scale)
+        self.store[c] = (mu.to(u), u, lam * cov_scale,
+                         resid * cov_scale)
 
     def _set(self, c: int, mu: Tensor, cov: Tensor) -> None:
         evals, evecs = torch.linalg.eigh(cov)  # ascending
         k = min(self.rank, len(mu))
-        evals, evecs = evals.flip(0)[:k].clamp_min(0), evecs.flip(1)[:, :k]
-        resid = (cov.diagonal() - (evecs ** 2 * evals).sum(1)).clamp_min(0)
+        evals = evals.flip(0)[:k].clamp_min(0)
+        evecs = evecs.flip(1)[:, :k]
+        resid = cov.diagonal() - (evecs ** 2 * evals).sum(1)
+        resid = resid.clamp_min(0)
         self.store[c] = (mu, evecs, evals, resid)
 
-    def sample(self, c: int, n: int, g: torch.Generator) -> Tensor:
+    def sample(self, c: int, n: int,
+               g: torch.Generator) -> Tensor:
         mu, u, lam, resid = self.store[c]
         z1 = torch.randn(n, len(lam), generator=g).to(mu.device)
         z2 = torch.randn(n, len(mu), generator=g).to(mu.device)
         return mu + (z1 * lam.sqrt()) @ u.T + z2 * resid.sqrt()
 
     def shift(self, c: int, delta: Tensor) -> None:
-        """Move the stored mean of class c (drift compensation); the covariance is kept."""
+        """Move the stored mean of class c (drift compensation);
+        the covariance is kept."""
         mu, u, lam, resid = self.store[c]
         self.store[c] = (mu + delta.to(mu), u, lam, resid)
 \end{lstlisting}
@@ -94,12 +110,16 @@ class LowRankStats:
 \label{sec:app_head}
 
 \begin{lstlisting}[language=Python, caption={One sleep: training the head copy on fake features.}, label={lst:app_head}]
-    def _train_head(self, head: nn.Linear, x: Tensor, y: Tensor, hi: int) -> float:
-        """CE over logits[:, :hi]: only rows < hi get a gradient (Adam, no weight decay, so the rest stay)."""
+    def _train_head(self, head: nn.Linear, x: Tensor, y: Tensor,
+                    hi: int) -> float:
+        """CE over logits[:, :hi]: only rows < hi get a gradient
+        (Adam, no weight decay, so the rest stay)."""
         opt = torch.optim.Adam(head.parameters(), lr=self.lr)
         loss = torch.zeros(())
         for _ in range(self.steps):
-            idx = torch.randint(0, len(x), (min(self.batch, len(x)),), generator=self.g).to(self.device)
+            n = min(self.batch, len(x))
+            idx = torch.randint(0, len(x), (n,), generator=self.g)
+            idx = idx.to(self.device)
             loss = F.cross_entropy(head(x[idx])[:, :hi], y[idx])
             opt.zero_grad()
             loss.backward()

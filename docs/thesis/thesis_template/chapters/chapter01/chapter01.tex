@@ -22,7 +22,7 @@ Our idea comes from the brain. During the day, the hippocampus quickly records n
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter01/figures/research_framework.tex}
-    \caption{The HippoCortex loop. The awake phase learns a new task. Small traces of each class are saved, old traces are moved to match the changed model, and a short sleep phase replays them to retrain a copy of the classifier.}
+    \caption[The HippoCortex loop]{The HippoCortex loop. The awake phase learns a new task. Old traces are moved to match the changed model, small traces of the new classes are saved, and a short sleep phase replays them to retrain a copy of the classifier.}
     \label{fig:research_framework}
 \end{figure}
 
@@ -34,7 +34,7 @@ We started by running Mamba-CL on CIFAR-100 split into ten tasks, in the trainin
 \begin{figure}[ht]
     \centering
     \includegraphics[width=0.72\linewidth]{fig_til_cil}
-    \caption{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), in Inf-SSM's training setup, mean of three runs. The large gap means that the features still separate the classes, but the classifier cannot choose between tasks.}
+    \caption[Mamba-CL's accuracy with and without the task given]{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), in Inf-SSM's training setup, mean of three runs; error bars show one standard deviation. The large gap means that the features still separate the classes, but the classifier cannot choose between tasks.}
     \label{fig:til_cil}
 \end{figure}
 

@@ -241,34 +241,34 @@
    
     We further affirm that artificial intelligence-based tools were used only in a limited, responsible, and transparent manner during the preparation of this thesis. These tools were employed solely for language refinement, structural suggestions, and preliminary idea exploration. All substantive content, including the conceptualization, analysis, interpretation of results, and conclusions, is entirely our own. We take full responsibility for the accuracy, originality, and integrity of the work presented herein.
     
-    \vspace{0.5cm}
+    \vspace{0.3cm}
 
     \noindent
     \textbf{Research Name:} \@thesistitle \\
     
-    \vspace{0.4cm}
+    \vspace{0.2cm}
     \noindent
-    \begin{tabular}{@{}p{4.5cm}l@{\hspace{0.5cm}}p{3cm}l}
+    \begin{tabular}{@{}p{4.5cm}l@{\hspace{0.5cm}}p{3cm}p{2.2cm}}
         \textbf{Student Name} & \textbf{Student No} & \textbf{Signature} & \textbf{Date} \\ \midrule
-        \@studentonename & \@studentoneno & \dotfill & \dotfill \\ [0.4cm]
-        \@studenttwoname & \@studenttwono & \dotfill & \dotfill \\ [0.4cm]
-        \@studentthreename & \@studentthreeno & \dotfill & \dotfill \\ [0.4cm]
+        \@studentonename & \@studentoneno & \dotfill & \dotfill \\ [0.25cm]
+        \@studenttwoname & \@studenttwono & \dotfill & \dotfill \\ [0.25cm]
+        \@studentthreename & \@studentthreeno & \dotfill & \dotfill \\ [0.25cm]
         \@studentfourname & \@studentfourno & \dotfill & \dotfill \\
     \end{tabular}
     
-    \vspace{1.0cm}
+    \vspace{0.5cm}
     
     I hereby certify that this report document is work done by these students under my supervision 
     and guidance.
 
-    \vspace{0.4cm}
+    \vspace{0.2cm}
 
     \noindent
     \begin{tabular}{@{}l@{\hspace{0.5cm}}c@{\hspace{0.3cm}}p{8cm}}
         Supervisor Name    & : & \@supervisorname \\[0.3cm]
         Supervisor Details & : & \@supervisortitle, \\
-                           \@supervisordetails \\[0.5cm]
-        Signature of the Supervisor & : & \dotfill \\[0.5cm]
+                           \@supervisordetails \\[0.3cm]
+        Signature of the Supervisor & : & \dotfill \\[0.3cm]
         Date               & : & \dotfill \\
     \end{tabular}
     
