@@ -9,188 +9,205 @@
 \section{Research Design}
 \label{sec:research_design}
 
-This research adopts an engineering-design methodology to develop, validate, and deploy HippoCortex, a biologically-inspired continual learning framework. The research is structured in two major stages: Stage 1 focuses on designing, implementing, and validating the core CL algorithms on sequence benchmarks in simulation; Stage 2 extends this architecture to a hybrid model for real-time, raw-data-free deployment on a physical quadruped robot.
+We worked in short cycles: build one part, run it, look at the numbers, and change the design if the numbers said so. The project has two stages. Stage 1, covered in this thesis, builds and tests the learning method on standard image benchmarks. Stage 2 moves it to the Unitree Go2 Edu robot.
 
-\subsection{Research Approach and Workflow}
-The workflow is divided into four iterative phases to align theoretical modeling with codebase validation:
+Stage 1 went through five steps, and the method changed along the way:
 \begin{enumerate}
-    \item \textbf{Analysis Phase:} Reviewing memory and compute constraints on edge robotic devices and defining mathematical requirements.
-    \item \textbf{Design Phase:} Formulating the SWR stats buffer, CVAE architecture, null-space gradient projection equations, and hybrid Mamba-Transformer layers.
-    \item \textbf{Implementation Phase:} Constructing the Python modules, training trainer routines, and configuring on-board middleware.
-    \item \textbf{Evaluation Phase:} Validating the model on Split-CIFAR100 and ImageNet-R \cite{hendrycksManyFacesRobustness2021}, and benchmark testing on-device latency and accuracy on the Unitree Go2 Edu.
+    \item \textbf{Reproduce the baselines.} We ran Mamba-CL and Inf-SSM on the same Vision Mamba backbone and compared our numbers with the published ones.
+    \item \textbf{Choose the memory.} On a frozen backbone, where features do not move, we compared ways to store and replay old classes. Our first design, one Gaussian per task with a CVAE generator, did worse than no replay at all. Per-class low-rank traces worked best (Section~\ref{sec:res_trace_choice}).
+    \item \textbf{Find what limits replay.} With ``oracle'' runs that replay real features, we found that the traces themselves were good enough, but went out of date as the backbone kept learning (Section~\ref{sec:res_oracle}).
+    \item \textbf{Fix the drift and test fully.} We added the drift map and ran the full method over three seeds, two datasets, two training setups and longer sequences.
+    \item \textbf{Test it as a plug-in.} We added the same sleep phase to Inf-SSM, ran a third dataset (Caltech-256), and compared with a frozen ImageNet backbone and with simple class-statistics heads.
 \end{enumerate}
 
-Figure~\ref{fig:development_workflow} illustrates the training and consolidation workflow.
-
-\begin{figure}[ht]
-    \centering
-    \input{chapters/chapter03/figures/development_workflow}
-    \caption{Development and training workflow of the HippoCortex framework, detailing the transition between awake learning phases and the sleep consolidation phase.}
-    \label{fig:development_workflow}
-\end{figure}
-
-\section{Development and Deployment Environment}
+\section{Development Environment}
 \label{sec:development_environment}
 
-To ground the empirical findings, development and testing are split between a cloud GPU instance for training the core sequence models and an on-board edge computer for real-world quadruped deployment.
+\begin{table}[ht]
+    \centering
+    \caption{Hardware and software used in Stage 1.}
+    \label{tab:hardware}
+    \footnotesize
+    \begin{tabular}{ll}
+        \toprule
+        \textbf{Item} & \textbf{Details} \\
+        \midrule
+        Training GPUs & 2 $\times$ NVIDIA T4 (16\,GB each), Kaggle, data parallel \\
+        Run time & about 12 hours for 10 tasks of CIFAR-100 \\
+        Language and libraries & Python 3, PyTorch, the official Vim and Mamba code \\
+        Experiment tracking & Weights \& Biases (all metrics after every task) \\
+        Checkpoints & Hugging Face Hub, so a run can resume after Kaggle's 12-hour limit \\
+        Target robot (Stage 2) & Unitree Go2 Edu with Jetson Orin NX (16\,GB) \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-\subsection{Hardware Specifications}
-Table~\ref{tab:hardware} lists the hardware configurations of the experimental systems. The NVIDIA A6000 cloud instance provides the VRAM and compute capacity needed to run the 16-hour Mamba-CL baseline training and evaluate HippoCortex models in simulation. The Jetson Orin NX (16GB) on the Unitree Go2 Edu runs inference on-board, without relying on off-site servers.
+Kaggle stops a session after 12 hours, which is shorter than some of our runs. Each run therefore saves a checkpoint after every task and can continue from it in a new session.
 
-\input{chapters/chapter03/tables/hardware}
+\section{Method Overview}
+\label{sec:method_overview}
 
-\subsection{Software Tools and Libraries}
-The software stack is built using:
+Figure~\ref{fig:research_framework} in Chapter~\ref{chap:introduction} shows the loop. The model has two parts: a backbone $\phi$ (Vim-small), which turns an image $x$ into a feature $z = \phi(x) \in \mathbb{R}^{d}$ with $d = 384$, and a linear head $W$ that gives one score per class. One head is shared by all tasks. For each task $t$:
+\begin{enumerate}
+    \item \textbf{Awake:} train the backbone and head on the task's images with the base learner (Mamba-CL or Inf-SSM), exactly as it normally trains.
+    \item \textbf{Move old traces:} fit a drift map from the old backbone's features to the new backbone's features on this task's images, and use it to move every stored class trace.
+    \item \textbf{Save new traces:} compute a trace for each new class from its features.
+    \item \textbf{Sleep:} draw fake features from all traces and use them to retrain a separate copy of the head.
+\end{enumerate}
+At test time the model uses the backbone with the head copy. The rest of this section explains each step.
+
+\subsection{Awake phase}
+HippoCortex does not change the awake phase: the base learner trains as it normally would. In most runs this is Mamba-CL \cite{chengMambaCLOptimizingSelective2025}. The gradients of the backbone are projected into the null space of earlier tasks' inputs (Equation~\ref{eq:null_space_projection}), with a threshold $\eta$ that sets how much is protected, and only the selective-scan parameters and the head are trained. The head is trained with cross-entropy on the current task's classes only. In one set of runs the base learner is Inf-SSM \cite{leeExemplarFreeContinualLearning2026}, which trains every parameter with its own regulariser. The sleep phase never changes the backbone or the training head, so the awake learner is the same model as the base method. This also means that one run gives us both the base method's result and the HippoCortex result on the same backbone, which makes the comparison fair.
+
+\subsection{Class traces}
+For each class $c$ we keep a \emph{trace} instead of its images. Let $\mu_c$ and $\Sigma_c$ be the mean and covariance of the class's training features at the end of its task. The full covariance has $384 \times 384$ numbers, too many to keep for every class. We keep only:
 \begin{itemize}
-    \item \textbf{Primary Language:} Python 3.10, ensuring compatibility with PyTorch, CUDA, and robotics middleware.
-    \item \textbf{Deep Learning Backend:} PyTorch 2.0+ (compiled with CUDA 11.8), leveraging its optimized \code{torch.linalg} backend for fast SVD and QR decomposition operations during null-space projector updates.
-    \item \textbf{Sequence Backbone:} The official \code{mamba-ssm} library, utilizing custom CUDA kernels for selective scan operations.
-    \item \textbf{Robot Middleware:} ROS2 Foxy Fitzroy and CycloneDDS for on-board sensor ingestion and command routing.
-    \item \textbf{Robotics SDK:} Unitree SDK2, enabling the Python controller to send joint and velocity commands directly to the quadruped motor boards.
+    \item the mean $\mu_c \in \mathbb{R}^{d}$,
+    \item the top $k = 16$ directions of the spread $U_c \in \mathbb{R}^{d \times k}$ and their sizes $\lambda_c \in \mathbb{R}^{k}$,
+    \item the leftover variance of each feature, $r_c = \mathrm{diag}\big(\Sigma_c - U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top\big)$, clipped at zero.
 \end{itemize}
+This is a probabilistic PCA model \cite{tipping1999ppca}. To draw a fake feature for class $c$ we sample two random vectors and combine them:
+\begin{equation}
+    \tilde{z} = \mu_c + U_c \big(\sqrt{\lambda_c} \odot e_1\big) + \sqrt{r_c} \odot e_2,
+    \qquad e_1 \sim \mathcal{N}(0, I_k),\; e_2 \sim \mathcal{N}(0, I_d).
+    \label{eq:sample}
+\end{equation}
+A trace holds $2d + dk + k = 6{,}928$ numbers, which is 27.7\,KB in 32-bit floats, or 2.8\,MB for 100 classes. Storing all real training features of CIFAR-100 would take 76.8\,MB in the same format, and storing the images much more. For comparison, Mamba-CL's projection keeps input covariances of 404\,MB, and Inf-SSM keeps a 104\,MB copy of the previous model.
 
-\section{System Architecture}
-\label{sec:system_architecture}
-
-Figure~\ref{fig:system_architecture} illustrates the system architecture of HippoCortex, highlighting the on-board components running on the Jetson Orin NX edge platform.
+\subsection{Drift map}
+After a class's task ends, the backbone keeps learning, so its features keep moving. The stored trace then describes features the model no longer produces (Figure~\ref{fig:drift_idea}a). We correct this with a linear map.
 
 \begin{figure}[ht]
     \centering
-    \input{chapters/chapter03/figures/system_architecture}
-    \caption{System architecture of HippoCortex showing the flow from physical sensor ingestion on the Unitree Go2 Edu to the hybrid sequence backbone, supervised by the stats buffer, SWR generator, and null-space projector.}
-    \label{fig:system_architecture}
+    \input{chapters/chapter03/figures/drift_idea.tex}
+    \caption{The drift problem. (a) A class's real features have moved since its trace was stored. (b) The drift map moves the trace's mean and shape towards where the class is now.}
+    \label{fig:drift_idea}
 \end{figure}
 
-\subsection{Mamba Sequence Backbone}
-The sequence backbone processes sequential patch embeddings or sensor data. The network consists of an $L$-layer stack of selective state-space blocks (detailed in the codebase file \code{hippocortex/}\allowbreak\code{models/}\allowbreak\code{backbone.py}). 
-
-Currently, the primary backbone is configured using the \textbf{De-focus Mamba} \cite{taoLearning1DCausal} architecture. De-focus Mamba treats images as a 1D causal sequence of tokens, utilizing learnable bandpass filters to broaden the attention range. This design mitigates the ``over-focus'' issue inherent to applying standard causal language Mamba directly to visual data, where the network gradients and activation weights tend to concentrate on a very small fraction of visual tokens, limiting the representation capacity. 
-
-For future experimental stages, the framework is designed to also support \textbf{Vision Mamba (Vim)} \cite{zhuVisionMambaEfficient2024}. Unlike the 1D causal scanning of De-focus Mamba, Vim uses bidirectional Mamba blocks to scan patch sequences in both forward and backward directions, combined with position embeddings to capture non-causal 2D global context. In future experiments, we will compare 1D causal scanning against bidirectional 2D scanning to analyze how different state scan directions affect the stability-plasticity trade-off and representation drift under null-space projection.
-
-For both models, a forward hook is registered on the penultimate block to capture the hidden state activations. The raw captured tensor has shape $(B, T_s, d_{\text{model}})$, where $B$ is the batch size, $T_s$ is the sequence length, and $d_{\text{model}}$ is the model dimension. To obtain a sequence-level summary, the hook mean-pools the activations across the temporal dimension $T_s$ to yield the representation $H \in \mathbb{R}^{B \times d_{\text{model}}}$:
+Before training task $t$ we pass its training images through the old backbone and keep their features $X = \phi_{t-1}(x)$. After training we pass the same images through the new backbone, $Y = \phi_t(x)$. We then look for a map $z \mapsto zA + b$ that turns $X$ into $Y$. We solve it by ridge regression, pulled towards ``no change'' (the identity matrix $I$). With $X_c$ and $Y_c$ the features minus their means,
 \begin{equation}
-    H = \frac{1}{T_s} \sum_{k=1}^{T_s} h_k^L
-    \label{eq:hidden_extraction}
+    A = \big(X_c^\top X_c + \lambda I\big)^{-1} \big(X_c^\top Y_c + \lambda I\big),
+    \qquad b = \bar{y} - \bar{x} A,
+    \label{eq:map}
 \end{equation}
-where $T_s$ is the sequence length, and $h_k^L \in \mathbb{R}^{B \times d_{\text{model}}}$ is the output of the final Mamba block at step $k$. This representation $H$ is fed to the classification head during the awake phase and serves as the training target for consolidation during the sleep phase.
+where $\lambda = \rho \cdot \mathrm{tr}(X_c^\top X_c)/d$ and $\rho = 0.1$. A large $\lambda$ keeps $A$ close to $I$, so if the map is unsure it changes little. This is one matrix solve, with no training loop.
 
-\subsection{Stats Buffer}
-The stats buffer (detailed in \code{stats\_buffer.py}) acts as a compact, raw-data-free long-term memory. At the end of each task $t$, the real hidden states $H_t$ are collected. Instead of saving these states, the buffer stores their mean $\mu_t$ and variance $\sigma_t^2$ (both in $\mathbb{R}^{d_{\text{model}}}$):
+Every old trace is then moved through the map. Both its mean and its covariance move:
 \begin{equation}
-    \mu_{t} = \frac{1}{N} \sum_{i} H_{t,i}, \ \sigma_{t}^2 = \frac{1}{N} \sum_{i} (H_{t,i} - \mu_{t})^2
-    \label{eq:buffer_stats}
+    \mu_c \leftarrow \mu_c A + b, \qquad \Sigma_c \leftarrow A^\top \Sigma_c A,
+    \label{eq:move}
 \end{equation}
-Because the buffer stores only two $d_{\text{model}}$-dimensional vectors per task, the memory footprint scales as $\mathcal{O}(T \times d_{\text{model}})$. For $T=20$ tasks and $d_{\text{model}}=128$, the footprint is less than $20$\,KB, making it highly suitable for resource-constrained edge systems.
+where $\Sigma_c = U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top + \mathrm{diag}(r_c)$ is rebuilt from the trace, and the result is split again into 16 directions plus leftover variance. Moving the covariance matters because the sleep phase samples from the whole distribution, not just the mean. Methods such as SDC \cite{yu2020sdc} move only the mean. The ridge also keeps the map stable when the current task's features span few directions, and the residual of the fit tells how much of the change the map explains.
 
-\subsection{Sharp Wave Ripple (SWR) CVAE Generator}
-The SWR generator (detailed in \code{hippocortex/}\allowbreak\code{models/}\allowbreak\code{swr\_}\allowbreak\code{generator.py}) is structured as a Conditional Variational Autoencoder (CVAE). The encoder maps concatenated hidden states and task embeddings (dimension $d_{\text{model}} + d_{\text{task\_emb}}$) to latent parameters $(\mu_q, \log\sigma_q^2)$ using two 512-unit layers. The decoder decodes latent samples $z \sim \mathcal{N}(\mu_q, \sigma_q^2)$ back to the $d_{\text{model}}$-dimensional space.
+\subsection{Sleep phase}
+After the traces of the new classes are added, the sleep phase trains a \emph{head copy} $W'$. This copy is kept from one sleep to the next. Its rows for the new classes are first copied from the training head $W$. Then it is trained with cross-entropy over all classes seen so far, on 200 fake features per class drawn with Equation~\ref{eq:sample}, for 200 Adam steps with batch size 256 and learning rate $10^{-3}$. This fixed budget covers the replayed set about 26 times after task 1 but only 2.6 times after task 10. The sleep phase needs only the traces: no images and no generator network. One sleep head takes 3 to 4 seconds per task, and all ten heads we compared take 25 to 42 seconds.
 
-The model is trained by optimizing the Evidence Lower Bound (ELBO) loss \cite{sohnLearningStructuredOutput2015}:
-\begin{equation}
-    \mathcal{L}_{\text{ELBO}} = \|H - \hat{H}\|^2 + \beta D_{\text{KL}}\left(\mathcal{N}(\mu_q, \sigma_q^2) \parallel \mathcal{N}(0, I)\right)
-    \label{eq:elbo_loss}
-\end{equation}
-where $\hat{H}$ is the reconstructed state and $\beta = 1.0$. During the consolidation phase, the generator draws samples $z \sim \mathcal{N}(\mu_t, \sigma_t^2)$ from the statistics stored in the stats buffer and decodes them to generate synthetic hidden states $\hat{H}_{\text{past}}$, simulating hippocampal sharp-wave ripples. Note the operational difference: during active training, the encoder computes the posterior distribution $q(z \mid H, c)$ dynamically to output the latent distribution $(\mu_q, \sigma_q^2)$, which is regularized toward the standard normal prior $\mathcal{N}(0, I)$ by the KL divergence. During offline sleep replay, however, the encoder is bypassed entirely. The latent vector $z$ is sampled directly from the Gaussian distribution $\mathcal{N}(\mu_t, \sigma_t^2)$ defined by the statistics buffer for task $t$, and passed to the decoder to reconstruct the synthetic hidden states.
+We train a copy instead of the training head itself so that the awake phase is never affected. If sleep changed the training head, the next task's training would start from a different head, and we could no longer tell whether a gain came from sleep or from a changed awake phase.
 
-\subsection{Null-Space Gradient Projector}
-The null-space gradient projector (detailed in \code{null\_space\_projector.py}) constrains parameter updates to prevent interference. Given a batch of hidden states, the projector performs SVD to extract the primary feature directions \cite{sahaGradientProjectionMemory2021}:
-\begin{equation}
-    H_t = U_h \Sigma V_h^\top
-    \label{eq:svd_states}
-\end{equation}
-We keep the singular vectors in $V_h$ that capture $99\%$ of the variance, merging them with the prior basis $U_{t-1}$ via QR decomposition to form the new basis $U_t$ \cite{luVisualPromptTuning}:
-\begin{equation}
-    Q, R = \text{QR}\left(\left[U_{t-1}, V_{h, 1:r}\right]\right)
-    \label{eq:qr_merge}
-\end{equation}
-The projector truncates $Q$ to a maximum size defined by the $\text{rank\_budget}$ ($k \le 200$) to yield $U_t$. During joint training, gradients $g$ are projected into the null-space \cite{sahaGradientProjectionMemory2021}:
-\begin{equation}
-    g_{\text{proj}} = g - (g U_t) U_t^\top
-    \label{eq:projection_step}
-\end{equation}
-which is applied to Mamba's time-invariant parameter matrices---specifically the input projection $W_{\text{in}}$, the output projection $W_{\text{out}}$, and the discretized state transition matrix $\bar{A}$---where features are linearly mapped, preserving prior task representations.
+Algorithm~\ref{alg:hippocortex} puts the steps together.
 
-\section{Codebase Structural Validation}
-\label{sec:codebase_validation}
+\begin{algorithm}[ht]
+\caption{HippoCortex: one task}
+\label{alg:hippocortex}
+\begin{algorithmic}[1]
+\Require Task $t$ images $D_t$ with new classes $\mathcal{Y}_t$; backbone $\phi_{t-1}$; training head $W$; head copy $W'$; traces $\{\mathcal{T}_c\}$ of old classes
+\State $X \gets \phi_{t-1}(D_t)$ \Comment{features before training}
+\State Train $\phi$ and $W$ on $D_t$ with the base learner \Comment{awake (e.g.\ Mamba-CL)}
+\State $Y \gets \phi_t(D_t)$ \Comment{features after training}
+\If{$t > 1$}
+    \State Fit $A, b$ from $X$ to $Y$ with Equation~\ref{eq:map}
+    \ForAll{old classes $c$}
+        \State Move $\mathcal{T}_c$ with Equation~\ref{eq:move}
+    \EndFor
+\EndIf
+\ForAll{new classes $c \in \mathcal{Y}_t$}
+    \State $\mathcal{T}_c \gets$ trace (mean, 16 directions, leftover variance) of the features of class $c$
+    \State Copy row $c$ of $W$ into $W'$
+\EndFor
+\For{200 steps} \Comment{sleep}
+    \State Draw a batch of fake features from all traces with Equation~\ref{eq:sample}
+    \State Update $W'$ with cross-entropy over all seen classes
+\EndFor
+\State \Return $\phi_t$, $W$, $W'$, traces
+\end{algorithmic}
+\end{algorithm}
 
-To ensure the empirical results are reproducible, the methodology is verified directly against the python codebase implementation. Table~\ref{tab:codebase_validation} provides a verification matrix mapping each component to its codebase file, class, and hyperparameter configuration.
-
-\input{chapters/chapter03/tables/validation_table}
-
-\section{Implementation Details}
-\label{sec:implementation}
-
-The three-phase training loop is coordinated by the \code{Trainer} class in \code{trainer.py}. Listing~\ref{lst:trainer_loop} shows this Python routine.
-
-\begin{lstlisting}[language=Python, caption={Continual training coordination routine from \code{hippocortex/}\allowbreak\code{training/}\allowbreak\code{trainer.py}.}, label={lst:trainer_loop}]
-def train_task(self, task_id: int, loader: DataLoader) -> dict[str, float]:
-    n_classes = self.cfg.dataset.n_classes_per_task
-
-    # Phase 1: Awake - Warmup
-    self.backbone.set_task_head(n_classes)
-    self.backbone.train()
-    warmup_loss = self._run_warmup(loader)
-
-    # Phase 2: Awake - Joint Training
-    joint_loss = 0.0
-    if task_id > 0:
-        joint_loss = self._run_joint_phase(task_id, loader)
-
-    # Phase 3: Sleep - Consolidation
-    current_hidden = self._extract_all_hidden(loader)
-    replay_loss = consolidate(
-        self.backbone, self.swr_gen, self.projector, self.buffer,
-        task_id, self.optimizer, current_hidden,
-        n_samples=self.cfg.training.n_replay_samples
-    )
-
-    return {
-        "task_id": float(task_id),
-        "loss_warmup": warmup_loss,
-        "loss_joint": joint_loss,
-        "replay_loss": replay_loss
-    }
-\end{lstlisting}
-
-\section{Data Collection and Preprocessing}
+\section{Datasets and Training Setups}
 \label{sec:data_collection}
 
-\subsection{Data Sources}
-The Stage 1 core algorithm is evaluated on two standard image sequence datasets:
+\subsection{Datasets}
 \begin{itemize}
-    \item \textbf{Split-CIFAR100:} Composed of $20$ sequential tasks, with each task containing $5$ classes from the CIFAR-100 dataset. This benchmark tests the model's capacity to handle class-incremental drift over long task streams.
-    \item \textbf{ImageNet-R:} Contains $16$ tasks of style and rendition shifts (paintings, cartoons, embroidery) of ImageNet classes \cite{hendrycksManyFacesRobustness2021}, testing the model's robustness under domain and distribution shift.
+    \item \textbf{CIFAR-100:} 100 classes of small natural images. Split into 10 tasks of 10 classes, and also into 20 tasks of 5 classes, in the standard class order.
+    \item \textbf{ImageNet-R} \cite{hendrycksManyFacesRobustness2021}: 200 ImageNet classes drawn as art, cartoons, sketches, toys and similar renditions. Split into 10 tasks of 20 classes and 20 tasks of 10, with 80\% of the images for training and 20\% for testing.
+    \item \textbf{Caltech-256:} object photographs; we use 250 classes in 10 tasks of 25, split 80/20 in the same way, with one seed.
+\end{itemize}
+All images are resized to $224 \times 224$ pixels.
+
+\subsection{Two training setups}
+Mamba-CL and Inf-SSM use different training recipes, so we tested in both:
+\begin{itemize}
+    \item \textbf{Inf-SSM's setup} (our main one): one head shared by all tasks, RandAugment, mixup, CutMix and random erasing, batch size 128, and the best epoch picked on a held-out 10\% of the training images. As in Inf-SSM's code, the epoch is picked by the accuracy on the newest task's held-out images, predicting over all seen classes. This rule looks only at the newest classes, so it favours epochs that suit them, which may make the plain head look worse than a fixed epoch would. We add Mamba-CL's projection and optimiser to this loop and remove the weight decay of the head, which would otherwise erase the rows of old classes.
+    \item \textbf{Mamba-CL's own setup}: the authors' code and recipe, with AutoAugment, batch size 200 and the model after the last epoch. This code keeps one head per task and joins them at test time, but each is trained the same way as our shared head, so it is still class-incremental. The authors' script starts from De-focus Mamba-Large weights pre-trained on ImageNet-21k and trains 50 passes per task; we use the ImageNet Vim-small and 40 passes. This setting is therefore the authors' recipe on our backbone, not their published configuration.
+\end{itemize}
+Both train for 40 epochs per task and start from the ImageNet-trained Vim-small, and every run trains task 1 itself. Accuracies can be compared within a setup, not between setups; we have not isolated which part of the recipe causes the gap between them.
+
+\section{Baselines, Variants and Oracles}
+\label{sec:baselines}
+
+Because the sleep phase does not change the backbone, one HippoCortex run can be read out with several heads on the same backbone:
+\begin{itemize}
+    \item \textbf{Mamba-CL} (plain head): the training head, with no sleep.
+    \item \textbf{Sleep replay only}: sleep with traces that are never moved (``stale'' traces).
+    \item \textbf{Sleep + SDC-style}: sleep with trace means moved as in SDC \cite{yu2020sdc}. This is our implementation, with a bandwidth of 0.25 times the median squared distance that we did not tune.
+    \item \textbf{HippoCortex}: sleep with traces moved by our drift map.
+\end{itemize}
+Inf-SSM is run separately with the authors' code and settings, but from ImageNet weights like every other run; the authors start task 1 from their own fine-tuned checkpoint. To test sleep on another learner we also add it, unchanged, to Inf-SSM on ImageNet-R, where the plain head is Inf-SSM's own.
+
+As class-statistics baselines we evaluate nearest class mean (NCM) and FeCAM \cite{goswami2023fecam} heads, both on a frozen ImageNet Vim-small and on the final backbone of our runs. On the frozen backbone we also run the same sleep phase, which shows how much of the gain needs a continually trained backbone at all.
+
+To find out what limits replay, we also use two \emph{oracles}, which cheat by using real features:
+\begin{itemize}
+    \item \textbf{Real stored features:} replay the real training features of each class, as they were when its task ended. This is the best any trace could do without drift correction.
+    \item \textbf{Real current features:} replay the real features of all seen classes, recomputed by today's backbone. This is the best replay can do at all.
 \end{itemize}
 
-\subsection{Data Preprocessing}
-Images are preprocessed before being fed to the Mamba backbone:
-\begin{enumerate}
-    \item \textbf{Resolution Standardisation:} Images are resized to $224 \times 224$ pixels.
-    \item \textbf{Patch Embedding:} Following standard vision state-space protocols \cite{taoLearning1DCausal, zhuVisionMambaEfficient2024}, the resized images are split into non-overlapping patches of size $16 \times 16$ pixels, which are projected into a 1D sequence of length $196$ with embedding dimension $d_{\text{model}}=128$.
-    \item \textbf{Normalization:} Patch vectors are normalized using the mean and standard deviation computed over the ImageNet training set.
-\end{enumerate}
+\subsection{Choosing the sleep head fairly}
+We tried ten variants of the sleep head (Section~\ref{sec:res_heads}). To avoid choosing on test data, we held out 10\% of the training images, ranked the heads by their accuracy on this held-out set after the last task, averaged over three seeds, and used the winner, the drift map, everywhere else.
 
-\section{Testing and Evaluation Strategy}
+\section{Evaluation}
 \label{sec:testing_strategy}
 
-\subsection{Evaluation Metrics}
-The framework is evaluated using three continual learning metrics (detailed in Section 2.5): Average Accuracy ($AA$), Average Incremental Accuracy ($AIA$), and Forgetting Measure ($FM$). 
+We report AA, AIA and FM (Section~\ref{sec:metrics}), and TIL, the final accuracy when the model only has to choose inside the true task. FM leaves out the newest task, so a head that gives up the newest task is not penalised by it. We therefore also report \emph{New}, the accuracy on the newest task after the last one. Main results are the mean and standard deviation over three seeds (0, 10 and 100), and we compare heads with a paired $t$-test over seeds. For memory we count the bytes of all stored traces.
 
-On-device edge validation measures:
-\begin{itemize}
-    \item \textbf{Inference Latency:} Measured in milliseconds per forward pass on the Jetson Orin NX.
-    \item \textbf{Memory Footprint:} Monitored in Megabytes (MB) of VRAM and system RAM during training and evaluation phases.
-\end{itemize}
+\subsection{Testing the code}
+The code has 421 automated unit tests. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase never changes the training head and only trains rows of classes already seen, that the metric code matches hand-computed values, and that the sleep state saved in a checkpoint loads back exactly.
 
-\subsection{Testing Approach}
-The testing strategy combines simulated validation and on-device robotic testing:
-\begin{itemize}
-    \item \textbf{Unit and Integration Testing:} The stats buffer and null-space projection operations are validated using automated unit tests. These are implemented in \code{tests/}\allowbreak\code{test\_}\allowbreak\code{stats\_}\allowbreak\code{buffer.py} and \code{tests/}\allowbreak\code{test\_}\allowbreak\code{projector.py} to verify mathematical correctness.
-    \item \textbf{On-Device Robotic Testing:} In Stage 2, the hybrid model is validated on the Go2 Edu platform in a multi-task terrain and object recognition task stream.
-\end{itemize}
+\section{Hyperparameters}
+\label{sec:hyperparams}
+
+\begin{table}[ht]
+    \centering
+    \caption{Main hyperparameters.}
+    \label{tab:hyperparams}
+    \footnotesize
+    \begin{tabular}{ll}
+        \toprule
+        \textbf{Setting} & \textbf{Value} \\
+        \midrule
+        Backbone & Vim-small, ImageNet weights, feature size 384 \\
+        Epochs per task & 40 \\
+        Optimiser (awake) & Adam, learning rate $2\times10^{-4}$ ($50\times$ for the head), batch 128 \\
+        Null-space threshold $\eta$ & 0.95 (CIFAR-100, ImageNet-R 20 tasks), 0.90 (ImageNet-R 10 tasks) \\
+        Trace rank $k$ & 16 \\
+        Fake features per class & 200 \\
+        Sleep training & 200 Adam steps, learning rate $10^{-3}$, batch 256 \\
+        Drift map ridge $\rho$ & 0.1 \\
+        Seeds & 0, 10, 100 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
 \section{Chapter Summary}
 \label{sec:methodology_summary}
 
-This methodology establishes a structured pipeline connecting our continuous-time mathematical formulations with the actual software architecture of the Python modules. By defining a clear mapping between the theoretical components---such as the stats buffer, CVAE, and gradient orthogonalization---and their concrete Python implementations, we ensure both mathematical verification and hardware execution profiling are grounded. With the software stack and experimental framework thus validated, we proceed in Chapter 4 to analyze the empirical behavior of our baseline reproduction under these design constraints.
+HippoCortex keeps the base learner's training unchanged and adds three small steps after each task: move the old class traces with a linear drift map, add traces for the new classes, and retrain a copy of the head on fake features drawn from all traces. The memory is 27.7\,KB per class and no images. Because the backbone is shared, one run gives the base learner, sleep without drift correction, sleep with SDC-style shifts and HippoCortex side by side. Chapter~\ref{chap:results} compares them.

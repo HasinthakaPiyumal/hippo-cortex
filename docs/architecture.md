@@ -2,6 +2,8 @@
 
 Living design doc. Update this when the architecture changes — the proposal is a snapshot in time, this file is the moving truth.
 
+> **Status (2026-12-22):** most of this file describes the first design (one Gaussian per task, a CVAE generator and a three-phase trainer in `hippocortex/training/`). That design did worse than no replay and was replaced. The final method keeps the learner's own training (Mamba-CL or Inf-SSM) and adds a sleep phase with per-class rank-16 PPCA traces, an affine drift map and a retrained head copy (`hippocortex/cl/sleep.py`, run through `baselines/inf-ssm/train_eval.py`). The README and the thesis (`docs/thesis/`) describe it.
+
 ## Biological mapping (proposal Figure 1)
 
 ```

@@ -9,187 +9,168 @@
 \section{Overview}
 \label{sec:overview}
 
-Continual learning (CL) represents a fundamental challenge in artificial intelligence: how can a neural network learn a sequence of tasks over time without erasing previously acquired knowledge? In classical connectionist architectures, updating weights to minimize loss on a new task invariably overwrites the representations configured for older tasks. This failure mode, known as catastrophic forgetting, arises because standard backpropagation assumes an independent and identically distributed (i.i.d.) data distribution---an assumption that is systematically violated in real-world scenarios, particularly in edge robotics.
+This chapter covers the ideas HippoCortex is built on. We start with the continual learning problem and how it is measured (Section~\ref{sec:cl_problem}), then the main families of methods (Section~\ref{sec:existing_approaches}). Section~\ref{sec:ssm} explains state space models and Mamba, and Section~\ref{sec:cl_ssm} the two continual learning methods for Mamba that we compare with. Sections~\ref{sec:class_stats} and~\ref{sec:drift} cover the two lines of work closest to ours: keeping class statistics instead of images, and correcting them when the model changes. Section~\ref{sec:sleep_bio} gives the biological idea behind the sleep phase, and Section~\ref{sec:research_gap} states the gap this thesis fills.
 
-To position this research within the broader machine learning landscape, this chapter reviews the key literature across three primary axes:
-\begin{enumerate}
-    \item \textbf{Continual Learning Paradigms:} Reviewing the traditional strategies (regularization, replay, and parameter isolation) used to combat catastrophic forgetting.
-    \item \textbf{State Space Models (SSMs):} Analyzing the mathematical foundation of linear and selective state-space layers, focusing on their computational efficiency and sequence modeling advantages.
-    \item \textbf{Orthogonal Gradient Projection:} Examining techniques that restrict parameter updates to the null-spaces of prior task activations to prevent interference.
-\end{enumerate}
+\section{The Continual Learning Problem}
+\label{sec:cl_problem}
 
-Figure~\ref{fig:literature_taxonomy} presents the taxonomy of the literature reviewed in this chapter, mapping the relationships between these thematic areas and identifying the conceptual foundations of HippoCortex.
-
-\begin{figure}[ht]
-    \centering
-    \input{chapters/chapter02/figures/literature_taxonomy}
-    \caption{Taxonomy of literature reviewed, categorizing the three core research pillars: continual learning paradigms, state space sequence modeling, and orthogonal gradient projection techniques.}
-    \label{fig:literature_taxonomy}
-\end{figure}
-
-\section{Theoretical Foundations}
-\label{sec:theoretical_foundations}
-
-To understand the mechanics of continual learning in sequence models, it is essential to establish the mathematical foundations of both State Space Models (SSMs) and the continual learning problem.
-
-\subsection{State Space Models and Discretization}
-Modern State Space Models (SSMs) \cite{guEfficientlyModelingLong2022} formulate sequence modeling as a continuous-time linear dynamical system that maps a 1D input signal $x(t) \in \mathbb{R}$ to a output signal $y(t) \in \mathbb{R}$ through an $N$-dimensional latent state $h(t) \in \mathbb{R}^N$. This continuous system is represented by the following ordinary differential equations:
+\subsection{Tasks and settings}
+A model $f_\theta$ learns a sequence of tasks $T_1, T_2, \dots, T_K$. Task $T_t$ comes with its own training data $D_t$. While learning task $t$, the model cannot see the data of earlier tasks. Ideally, after task $t$ it should do well on everything seen so far:
 \begin{equation}
-    h'(t) = A h(t) + B x(t)
-    \label{eq:ssm_continuous_state}
-\end{equation}
-\begin{equation}
-    y(t) = C h(t) + D x(t)
-    \label{eq:ssm_continuous_output}
-\end{equation}
-where $A \in \mathbb{R}^{N \times N}$ is the state transition matrix (often parameterized as a diagonal or structured matrix to ensure stability and efficiency), $B \in \mathbb{R}^{N \times 1}$ is the input matrix, $C \in \mathbb{R}^{1 \times N}$ is the output projection matrix, and $D \in \mathbb{R}$ is a direct feedthrough term (typically set to zero or bypassed in deep learning blocks).
-
-To process discrete sequence inputs $x = (x_0, x_1, \dots)$, the continuous-time system must be discretized. The zero-order hold (ZOH) method is the standard discretization approach used in models like S4 \cite{guEfficientlyModelingLong2022}, Mamba \cite{guMambaLinearTimeSequence2024}, and diagonal state-space variants such as DSS \cite{guptaDiagonalStateSpaces} and S4D \cite{guParameterizationInitializationDiagonal}. Whereas the original S4 model uses a complex diagonal-plus-low-rank structure for the state transition matrix $A$, DSS and S4D simplify this formulation by restricting $A$ to be purely diagonal. This purely diagonal parameterization simplifies system initialization, reduces mathematical complexity, and accelerates the sequential unrolling of states. Given a step size (or sampling rate) $\Delta > 0$, the continuous matrices $A$ and $B$ are converted into discrete counterparts $\bar{A}$ and $\bar{B}$:
-\begin{equation}
-    \bar{A} = \exp(\Delta A)
-    \label{eq:zoh_a}
-\end{equation}
-\begin{equation}
-    \bar{B} = (\Delta A)^{-1}(\exp(\Delta A) - I) \cdot \Delta B
-    \label{eq:zoh_b}
-\end{equation}
-The discrete recurrence relations are then defined as:
-\begin{equation}
-    h_k = \bar{A} h_{k-1} + \bar{B} x_k
-    \label{eq:ssm_discrete_rec}
-\end{equation}
-\begin{equation}
-    y_k = C h_k
-    \label{eq:ssm_discrete_out}
-\end{equation}
-Equation~\ref{eq:ssm_discrete_rec} can be unrolled recurrently, enabling linear-time $\mathcal{O}(L)$ inference \cite{guMambaLinearTimeSequence2024}, or expanded as a global convolution over the sequence length $L$, enabling parallelizable $\mathcal{O}(L \log L)$ training \cite{guEfficientlyModelingLong2022}.
-
-\subsection{The Selective Mechanism in Mamba}
-While structured SSMs like S4 successfully handle long-range sequences, they are time-invariant: the discretized matrices $\bar{A}$ and $\bar{B}$ remain constant across all time steps $k$. This prevents structured SSMs from performing content-based filtering or focusing on specific segments of the input sequence.
-
-Mamba \cite{guMambaLinearTimeSequence2024} addresses this limitation by introducing a \textit{selective mechanism} where the step size $\Delta$, the input matrix $B$, and the output matrix $C$ are parameterized as functions of the input token $x_k$:
-\begin{equation}
-    B_k = s_B(x_k), \quad C_k = s_C(x_k), \quad \Delta_k = \tau_{\Delta}(\text{Parameter} + s_{\Delta}(x_k))
-    \label{eq:mamba_selectivity}
-\end{equation}
-where $s_B$, $s_C$, and $s_{\Delta}$ are linear projection layers, and $\tau_{\Delta}$ is an activation function (typically Softplus). Because these matrices vary with each time step, the system becomes time-variant, which prevents training via global convolutions. Consequently, since the discretization matrices are dynamically parameterized as functions of the input token $x_k$, the recurrent unrolling acts as a non-linear mapping from the input sequence to the hidden states, even though the state recurrence equation itself remains linear with respect to the state vector $h_k$. To retain parallel training capability, Mamba uses a hardware-aware parallel associative scan algorithm \cite{guMambaLinearTimeSequence2024}, maintaining high computational throughput while enabling selective sequence representations.
-
-\subsection{Continual Learning and the Stability-Plasticity Dilemma}
-In a continual learning stream \cite{wangComprehensiveSurveyContinual2024}, a model is trained on a sequence of tasks $\mathcal{T} = \{T_0, T_1, \dots, T_{K-1}\}$. Each task $T_t$ provides a dataset $D_t = \{(x_i^t, y_i^t)\}$. The objective is to optimize the parameters $\theta$ of a model $f_\theta$ to perform well on all tasks seen so far:
-\begin{equation}
-    \min_\theta \sum_{i=0}^{t} \mathbb{E}_{(x, y) \sim D_i} \left[ \mathcal{L}(f_\theta(x), y) \right]
+    \min_\theta \sum_{i=1}^{t} \mathbb{E}_{(x, y) \sim D_i} \left[ \mathcal{L}(f_\theta(x), y) \right],
     \label{eq:cl_objective}
 \end{equation}
-without having access to the training datasets $D_i$ for $i < t$. The core challenge is the stability-plasticity dilemma: the model must retain sufficient plasticity to acquire new knowledge from $D_t$ while maintaining stability to protect old task parameters from being overwritten. 
+even though only $D_t$ is available. Van de Ven et al.\ \cite{venThreeScenariosContinual2019} describe three settings. In \emph{task-incremental} learning (TIL) the model is told the task at test time and only has to pick a class inside it. In \emph{class-incremental} learning (CIL) it is not told, and must pick among all classes seen so far. CIL is much harder, because the model must also compare classes that were never trained together. This thesis works on CIL, and we also report TIL because the gap between the two is informative (Chapter~\ref{chap:introduction}).
 
-In class-incremental learning (CIL) \cite{venThreeScenariosContinual2019}, the setting evaluated in this study, the task identity is not provided at test time, requiring the model to classify inputs across all classes learned so far. This is significantly more challenging than task-incremental learning \cite{venThreeScenariosContinual2019}, as the output heads face severe logit drift and inter-task interference.
+We also work in the \emph{exemplar-free} setting: no images of earlier tasks may be stored.
 
-\section{Existing Approaches}
-\label{sec:existing_approaches}
-
-Existing continual learning methodologies can be broadly divided into three paradigms: regularization, parameter isolation, and replay. Table~\ref{tab:approach_comparison} summarizes and compares these approaches along dimensions key to edge robotics.
-
-\input{chapters/chapter02/tables/approach_comparison}
-
-\subsection{Regularization-Based Methods}
-Regularization-based methods introduce a penalty term to the loss function to constrain parameter drift. Weight regularization techniques, such as Elastic Weight Consolidation (EWC) \cite{kirkpatrickOvercomingCatastrophicForgetting2017} and Synaptic Intelligence (SI) \cite{wangComprehensiveSurveyContinual2024}, estimate the importance of each parameter to past tasks and penalize changes to important weights. For instance, EWC uses the diagonal of the Fisher Information Matrix $F$ as a proxy for parameter importance, adding a quadratic penalty:
-\begin{equation}
-    \mathcal{L}_{\text{EWC}}(\theta) = \mathcal{L}_{\text{current}}(\theta) + \sum_{j} \frac{\lambda}{2} F_{j} (\theta_j - \theta_{j,\text{past}})^2
-    \label{eq:ewc_loss}
-\end{equation}
-In contrast, Synaptic Intelligence computes parameter importance online by calculating the path integral of parameter updates along the optimization trajectory, tracking how much each individual synapse contributes to the drop in training loss. While memory-efficient, regularization methods often fail in class-incremental settings because they restrict weight space updates too aggressively, limiting the network's plasticity for complex new tasks.
-
-\subsection{Exemplar and Generative Replay}
-Replay methods mitigate forgetting by interleaving old task data with current task data. Experience Replay (ER) \cite{riemer2019learning} stores a representative buffer of raw past samples (exemplars). Although highly effective, storing raw sensor frames is problematic for edge robotics due to memory constraints and privacy concerns. 
-
-Generative replay, pioneered by Deep Generative Replay (DGR) \cite{shinContinualLearningDeep2017}, bypasses raw storage by training a generative model (such as a GAN or VAE) to reconstruct past inputs. However, generating high-dimensional raw images on edge devices is computationally expensive and prone to mode collapse under style or domain shifts. Furthermore, DGR suffers from severe generator drift; because the generator is itself trained sequentially on new data and its own synthesized historical outputs, its reconstruction quality progressively degrades over tasks, leading to compounding errors in downstream tasks. HippoCortex addresses this by storing static statistics in a buffer and replaying in the latent feature space, preventing generator decay.
-
-Figure~\ref{fig:replay_comparison} compares raw experience replay, standard generative replay, and the proposed hidden-state statistics generative replay (SWR).
-
-\begin{figure}[ht]
-    \centering
-    \input{chapters/chapter02/figures/replay_comparison}
-    \caption{Conceptual comparison of replay paradigms: Experience Replay (ER) storing raw inputs, Deep Generative Replay (DGR) generating raw inputs, and the proposed HippoCortex SWR Replay storing compact hidden state statistics and generating hidden states.}
-    \label{fig:replay_comparison}
-\end{figure}
-
-\subsection{Orthogonal Gradient Projection}
-Orthogonal projection methods prevent forgetting by restricting parameter updates to directions that do not interfere with prior task representations. Gradient Projection Memory (GPM) \cite{sahaGradientProjectionMemory2021} and Null-Space Feature Covariance (NSCL) \cite{wangTrainingNetworksNull2021} perform Singular Value Decomposition (SVD) on network activations after learning a task to build an orthogonal basis $U$ of the feature space. These projection approaches have also been extended to parameter-efficient tuning methods, such as visual prompt tuning in the null space (VPT-NSP) \cite{luVisualPromptTuning}. During subsequent training, gradients $g$ are projected into the null-space of $U$:
-\begin{equation}
-    g_{\text{proj}} = g - (g U) U^\top = (I - U U^\top) g
-    \label{eq:null_space_projection}
-\end{equation}
-This mathematically guarantees that the updates do not alter the outputs of previously learned tasks \cite{sahaGradientProjectionMemory2021}. However, extending these methods to time-varying networks like Mamba requires careful selection of projection targets due to the complex, non-linear interactions of the state space.
-
-\section{Technologies and Tools}
-\label{sec:technologies}
-
-To move from theoretical models to deployed systems, the research leverages several core tools. The primary modeling and training are implemented in PyTorch, utilizing its automatic differentiation and linear algebra libraries (such as `torch.linalg.svd` and `torch.linalg.qr` for projector updates). The sequence backbone is built on the official Mamba implementation (`mamba-ssm`) \cite{guMambaLinearTimeSequence2024}, which compiles hardware-aware CUDA kernels for fast associative scan operations.
-
-For the Stage 2 physical quadruped robot deployment, the system integrates with the Robot Operating System (ROS2) and the Unitree Python SDK2. This middleware handles real-time sensor ingestion (lidar sweeps, depth maps, and joint states) and publishes velocity commands. To run the deep learning models on the Unitree Go2 Edu's Jetson Orin NX 16GB, the PyTorch model is converted into TensorRT or ONNX runtimes to maximize throughput within the robot's power budget.
-
-\section{Evaluation Methods}
-\label{sec:evaluation_methods}
-
-Continual learning models are evaluated using three standard metrics that assess final accuracy, learning trajectory, and the degree of forgetting \cite{langeContinualLearningSurvey2021}.
-
-Let $a_{t,j}$ represent the classification accuracy on task $j$ after the model has completed training on task $t$. For a sequence of $T$ tasks, the metrics are defined as:
-\begin{enumerate}
-    \item \textbf{Average Accuracy (AA):} The mean performance across all tasks after final training:
+\subsection{How forgetting is measured}
+\label{sec:metrics}
+Let $a_{t,j}$ be the accuracy on the test images of task $j$ after the model has learned task $t$, predicting over all classes seen so far. For $T$ tasks we use three standard measures \cite{langeContinualLearningSurvey2021}:
+\begin{itemize}
+    \item \textbf{Average accuracy (AA)}, the main number: the mean accuracy over all tasks after the last one.
     \begin{equation}
-        AA = \frac{1}{T} \sum_{j=0}^{T-1} a_{T-1,j}
+        AA = \frac{1}{T} \sum_{j=1}^{T} a_{T,j}
         \label{eq:metric_aa}
     \end{equation}
-    \item \textbf{Average Incremental Accuracy (AIA):} The average performance computed incrementally after each task is completed:
+    \item \textbf{Average incremental accuracy (AIA)}: the average of the accuracy after every task, so it also rewards doing well along the way.
     \begin{equation}
-        AIA = \frac{1}{T} \sum_{t=0}^{T-1} \frac{1}{t+1} \sum_{j=0}^{t} a_{t,j}
+        AIA = \frac{1}{T} \sum_{t=1}^{T} \frac{1}{t} \sum_{j=1}^{t} a_{t,j}
         \label{eq:metric_aia}
     \end{equation}
-    \item \textbf{Forgetting Measure (FM):} The average drop in performance from the peak accuracy achieved on each task:
+    \item \textbf{Forgetting (FM)}: for each old task, how far its accuracy fell from its best value, averaged. Lower is better.
     \begin{equation}
-        FM = \frac{1}{T-1} \sum_{j=0}^{T-2} \max_{t \in \{j,\dots,T-2\}} (a_{t,j} - a_{T-1,j})
+        FM = \frac{1}{T-1} \sum_{j=1}^{T-1} \max_{t < T} \left(a_{t,j} - a_{T,j}\right)
         \label{eq:metric_fm}
     \end{equation}
-\end{enumerate}
+\end{itemize}
 
-Algorithm~\ref{alg:swr_consolidation} details the training flow of the HippoCortex framework, illustrating how the awake training phases and the sleep consolidation phase are structured to update the parameters.
+\section{Main Families of Continual Learning Methods}
+\label{sec:existing_approaches}
 
-\input{chapters/chapter02/algorithms/example}
+\subsection{Regularisation}
+These methods add a penalty that stops important weights from changing. Elastic Weight Consolidation (EWC) \cite{kirkpatrickOvercomingCatastrophicForgetting2017} estimates how important each weight is with the Fisher information $F$ and adds
+\begin{equation}
+    \mathcal{L}_{\text{EWC}}(\theta) = \mathcal{L}_{\text{new}}(\theta) + \sum_{j} \frac{\lambda}{2} F_{j} (\theta_j - \theta_{j,\text{old}})^2 .
+    \label{eq:ewc_loss}
+\end{equation}
+Regularisation needs little memory, but in CIL it usually does poorly: it protects weights, while the main problem in CIL is that the classifier cannot compare old and new classes.
 
-\section{Related Work}
-\label{sec:related_work}
+\subsection{Replay}
+Replay methods mix data of old tasks into the training of new ones. The simplest kind keeps a buffer of old images (exemplars) \cite{riemer2019learning}. This works well, but our setting does not allow stored images. \emph{Generative replay} trains a generator to produce fake old data instead. Deep Generative Replay \cite{shinContinualLearningDeep2017} generates images, which is expensive and gets worse as the generator itself is retrained. Brain-inspired replay \cite{vandeven2020brain} replays internal features with a conditional variational autoencoder (CVAE) \cite{sohnLearningStructuredOutput2015}, which is much cheaper. Our first design followed this idea; Chapter~\ref{chap:results} shows why we moved away from it.
 
-This section reviews the core continual learning methodologies related to the development of the HippoCortex framework. Rather than presenting isolated critiques, we discuss their methodological designs, empirical findings, and how they are integrated or corrected in our architecture.
+\subsection{Correcting the classifier's bias}
+In CIL a shared classifier favours the newest classes, because they are trained while the old ones are absent. Several methods correct this bias directly. LUCIR \cite{hou2019lucir} normalises the head and rebalances it, BiC \cite{wu2019bic} learns a bias correction on held-out data, IL2M \cite{belouadah2019il2m} rescales old-class scores with stored statistics, and weight aligning (WA) \cite{zhao2020wa} scales the head rows of new classes to the size of the old rows. Most of these keep some old images. LwF \cite{li2017lwf} uses distillation instead, and iCaRL \cite{rebuffi2017icarl} classifies with class means. Our sleep phase attacks the same bias by retraining the head on replayed features, and Chapter~\ref{chap:results} compares it with WA.
 
-\subsection{Subspace Projection Methods: GPM and Mamba-CL}
+\subsection{Null-space and gradient projection}
+These methods allow the weights to change only in directions that do not affect the outputs for old inputs. After a task, they collect the inputs $X$ of a layer on that task's data and find the main directions $U$ of these inputs. When training the next task, the gradient $g$ of the layer's weights is projected so it has no part along $U$:
+\begin{equation}
+    g_{\text{proj}} = (I - U U^\top)\, g .
+    \label{eq:null_space_projection}
+\end{equation}
+If the weight change has no part along the old inputs, the layer's output for those inputs stays the same. Gradient Projection Memory (GPM) \cite{sahaGradientProjectionMemory2021} and Adam-NSCL \cite{wangTrainingNetworksNull2021} work this way, and the idea has been applied to prompt tuning \cite{luVisualPromptTuning} and to Mamba (Section~\ref{sec:cl_ssm}). These methods protect the \emph{backbone}. They do not by themselves fix a shared classifier that favours new classes.
 
-Gradient subspace projection restricts weight updates to parameter directions that do not interfere with prior tasks. Saha et al. \cite{sahaGradientProjectionMemory2021} introduced Gradient Projection Memory (GPM) as an exemplar-free continual learning method for feed-forward and convolutional layers. The methodology uses Singular Value Decomposition (SVD) on network activations after each task to identify the principal feature directions, forming an orthogonal basis of the gradient subspace. During subsequent training, gradients are projected into the null-space of these stored bases. GPM demonstrated strong empirical results on Split-CIFAR100 without storing raw data. However, as the number of tasks grows, the cumulative rank of the projection subspace increases, restricting the available parameter dimensions for learning new tasks and leading to severe plasticity decay. HippoCortex adapts GPM's null-space projection, but extends it from simple feed-forward layers to the sequential, time-varying recurrent parameters of Mamba.
+Table~\ref{tab:approach_comparison} compares the families on the points that matter for our robot setting.
 
-To apply projection constraints to selective State Space Models, Cheng et al. \cite{chengMambaCLOptimizingSelective2025} proposed Mamba-CL. The authors derived consistency conditions for the discretization step ($\delta$), input/output projections ($W_B, W_C$), and state transitions ($A$). While Mamba-CL achieved low forgetting measures on Split-CIFAR100 and ImageNet-R \cite{hendrycksManyFacesRobustness2021}, its design introduces structural simplifications that abstract away key time-varying dynamics. Specifically, Mamba-CL assumes a global LTI convolution kernel $Y = X * K$ to derive weight constraints. While mathematically convenient, this formulation abstracts away Mamba's input-dependent selectivity, as its parameters vary dynamically along the sequence. Furthermore, projecting gradients of the transition matrix $A$ within the null space of the step-size covariance $Q = \delta_t^\top \delta_t$ faces a dimensional boundary constraint. Since $\delta_t \in \mathbb{R}^{L \times 1}$, the covariance is a $1 \times 1$ scalar whose SVD yields an empty null-space, which effectively prevents parameter $A$ from updating during training. Additionally, the online computation of covariance matrices on-board incurs a substantial 3.23\,GB VRAM overhead. HippoCortex builds upon the projection paradigm of Mamba-CL but refines the projection targets to account for time-varying parameter behavior. To address the computational footprint, it introduces a decoupled sleep-wake consolidation mechanism, deferring the SVD calculations to a background sleep phase.
+\begin{table}[ht]
+    \centering
+    \caption{Families of continual learning methods, compared on what matters for a robot.}
+    \label{tab:approach_comparison}
+    \small
+    \begin{tabular}{lccc}
+        \toprule
+        \textbf{Family} & \textbf{Stores images} & \textbf{Extra memory} & \textbf{Helps the classifier} \\
+        \midrule
+        Regularisation (EWC) & No & Small & Little \\
+        Image replay & Yes & Large & Yes \\
+        Generative image replay & No & Generator & Yes, but costly \\
+        Null-space projection & No & Feature statistics & No \\
+        Class statistics replay (ours) & No & Small & Yes \\
+        \bottomrule
+    \end{tabular}
+\end{table}
 
-\subsection{Observability Regularization: Inf-SSM}
+\section{State Space Models}
+\label{sec:ssm}
 
-Instead of restricting parameter updates directly, regularization-based approaches constrain the dynamics of the state representations. Lee et al. \cite{leeExemplarFreeContinualLearning2026} proposed Inf-SSM, which regularizes the infinite-horizon state evolution of structured SSMs. The methodology maps the extended observability subspace of the model onto the Grassmann manifold and minimizes the chordal distance between tasks. By exploiting diagonal state structures, they solved the associated Sylvester matrix equation with a reduced $\mathcal{O}(n^2)$ complexity, demonstrating strong forgetting prevention on ImageNet-R without rehearsal buffers. However, the geometric solver assumes a diagonal, time-invariant state matrix $A$, which is inapplicable to selective, time-varying networks like Mamba. While HippoCortex does not use Inf-SSM's Grassmanian solver, the concept of regularizing internal sequence dynamics motivates our design. We apply this by performing generative replay in the latent hidden state space ($H_t$) rather than the raw pixel space.
+\subsection{From a continuous system to a recurrence}
+A state space model maps an input signal $x(t)$ to an output $y(t)$ through a hidden state $h(t) \in \mathbb{R}^N$:
+\begin{equation}
+    h'(t) = A h(t) + B x(t), \qquad y(t) = C h(t).
+    \label{eq:ssm_continuous}
+\end{equation}
+To work on a sequence of tokens $x_1, x_2, \dots$, the system is discretised with a step size $\Delta$. With the zero-order hold rule used by S4 \cite{guEfficientlyModelingLong2022} and Mamba \cite{guMambaLinearTimeSequence2024},
+\begin{equation}
+    \bar{A} = \exp(\Delta A), \qquad \bar{B} = (\Delta A)^{-1}(\exp(\Delta A) - I)\, \Delta B,
+    \label{eq:zoh}
+\end{equation}
+and the model becomes a simple recurrence:
+\begin{equation}
+    h_k = \bar{A} h_{k-1} + \bar{B} x_k, \qquad y_k = C h_k .
+    \label{eq:ssm_discrete}
+\end{equation}
+Running this recurrence costs time linear in the sequence length $L$, while attention in a transformer costs $\mathcal{O}(L^2)$. Diagonal forms of $A$ \cite{guptaDiagonalStateSpaces,guParameterizationInitializationDiagonal} make it simpler still.
 
-\subsection{Generative Replay: DGR and CVAE}
+\subsection{Mamba: making the model selective}
+In S4 the matrices $\bar{A}$, $\bar{B}$ and $C$ are the same for every token, so the model cannot decide which tokens to keep and which to ignore. Mamba \cite{guMambaLinearTimeSequence2024} makes $B$, $C$ and $\Delta$ depend on the current token:
+\begin{equation}
+    B_k = s_B(x_k), \quad C_k = s_C(x_k), \quad \Delta_k = \text{softplus}\big(p + s_{\Delta}(x_k)\big),
+    \label{eq:mamba_selectivity}
+\end{equation}
+where $s_B$, $s_C$ and $s_\Delta$ are small linear layers. A token with a large $\Delta_k$ is written strongly into the state; one with a small $\Delta_k$ is mostly skipped. Because these values change from token to token, Mamba uses a parallel scan on the GPU to keep training fast.
 
-Replay-based continual learning avoids parameter constraints by interleaving past task distributions with new training data. Deep Generative Replay (DGR), proposed by Shin et al. \cite{shinContinualLearningDeep2017}, uses a cooperative generator-solver framework where a generator learns to reconstruct past inputs. This method successfully mitigates catastrophic forgetting without storing raw exemplars. However, generating high-dimensional raw pixel images on edge hardware is slow, computationally expensive, and vulnerable to mode collapse under domain shifts. HippoCortex adapts this generative replay paradigm but shifts the generation target. Instead of raw pixels, we replay in the low-dimensional latent hidden state space of the sequence model, minimizing complexity and avoiding mode collapse on edge devices.
+\subsection{Vision Mamba}
+Vision Mamba (Vim) \cite{zhuVisionMambaEfficient2024} cuts an image into $16 \times 16$ patches, turns them into a sequence of tokens, and runs Mamba blocks over it in both directions, forward and backward. A class token is read out at the end as the image feature. We use Vim-small, whose feature has $d = 384$ numbers, starting from ImageNet weights.
 
-To implement hidden state generation, we leverage Conditional Variational Autoencoders (CVAEs) \cite{sohnLearningStructuredOutput2015}. CVAEs model complex structured outputs conditioned on task labels by optimizing the Evidence Lower Bound (ELBO) loss. In HippoCortex, the CVAE is trained on latent representations during the sleep phase. During consolidation, the model draws latent samples from class-specific statistics ($\mu_t, \sigma_t^2$) stored in a compact stats buffer and decodes them to synthesize hidden representations of past tasks, simulating biological memory consolidation.
+\section{Continual Learning for State Space Models}
+\label{sec:cl_ssm}
+
+\textbf{Mamba-CL.} Cheng et al.\ \cite{chengMambaCLOptimizingSelective2025} apply null-space projection (Equation~\ref{eq:null_space_projection}) to the parameters of Mamba's selective SSM. They derive conditions under which the outputs for old inputs stay the same and project the gradient of each parameter accordingly. A threshold $\eta$ sets how much of the old input space is protected. Mamba-CL reports strong results on CIFAR-100 and ImageNet-R without stored images. We use its training as our main awake phase.
+
+\textbf{Inf-SSM.} Lee et al.\ \cite{leeExemplarFreeContinualLearning2026} instead regularise how the SSM's state behaves over an infinite horizon. They compare the spaces spanned by the model's outputs before and after a task and penalise the difference, and they report results with Vim on ImageNet-R, CIFAR-100 and Caltech-256. Unlike Mamba-CL, Inf-SSM trains every parameter of the backbone.
+
+The two papers do not compare with each other. Inf-SSM uses a stricter meaning of ``exemplar-free'' that also rules out stored class statistics, and leaves Mamba-CL out for that reason. By that rule Mamba-CL would not qualify either: its projection keeps the covariances of the inputs of every projected layer, about 0.4\,GB for Vim-small. We allow per-class feature statistics, as SDC, FeTrIL, EFC and LDC do \cite{yu2020sdc,petit2023fetril,magistri2024efc,gomezvilla2024ldc}, and run both methods with the same backbone and data.
+
+Both methods focus on keeping the \emph{backbone} stable. Neither retrains the shared classifier with information about old classes, which, as Chapter~\ref{chap:introduction} showed, is where most CIL errors come from.
+
+\section{Replaying Class Statistics}
+\label{sec:class_stats}
+
+Instead of generating images or training a generator, some methods keep simple statistics of each class's features. PASS \cite{zhu2021pass} keeps one mean per class and adds noise to it. SLCA \cite{zhang2023slca} keeps the mean and covariance of each class and, after each task, samples features from these Gaussians to realign the classifier. FeCAM \cite{goswami2023fecam} classifies with the class means and covariances directly, and RanPAC \cite{mcdonnell2023ranpac} builds the classifier from feature statistics after a random projection. All of these were built for pre-trained vision transformers. With a strong pre-trained backbone, prompt-based methods \cite{wang2022l2p,wang2022dualprompt,smith2023coda} and even a frozen backbone with a prototype classifier \cite{zhou2024revisiting} are hard to beat, so we also test a frozen Vim-small with the same sleep phase. FeTrIL \cite{petit2023fetril} keeps the backbone frozen after the first task and translates new-class features to stand in for old classes.
+
+Our sleep phase is closest to SLCA's classifier alignment. We differ in three ways. Our backbone is a Mamba model protected by null-space projection. Our class summaries use only the 16 main directions of the spread instead of the full covariance, which needs far less memory. And we move the summaries when the backbone changes, which is the topic of the next section.
+
+To store a class's spread in a small space we use probabilistic PCA (PPCA) \cite{tipping1999ppca}: keep the top $k$ directions of the covariance and their sizes, plus one leftover variance per feature. Chapter~\ref{chap:methodology} gives the details.
+
+\section{Drift Compensation}
+\label{sec:drift}
+
+If the backbone keeps learning, the features of an old class move. Statistics stored when that class was learned then point to the wrong place. This is called \emph{semantic drift}. Several methods try to correct it:
+\begin{itemize}
+    \item \textbf{SDC} \cite{yu2020sdc} measures how the current task's features moved and shifts each old class mean by a weighted average of the movement of nearby features.
+    \item \textbf{ADC} \cite{goswami2024adc} creates adversarial samples that look like old classes and measures how they move.
+    \item \textbf{LDC} \cite{gomezvilla2024ldc} trains a small network that maps old features to new ones on the current task's data, and moves the class means with it.
+\end{itemize}
+Moving the spread of a class is not new either. AdaGauss \cite{rypesc2024adagauss} adapts the covariances of class Gaussians across tasks and adds a loss against feature collapse, EFC \cite{magistri2024efc} replays Gaussian prototypes under an elastic feature regulariser, and Wu et al.\ \cite{wu2025semdrift} shift class means and calibrate their covariances. Our drift map follows the same idea as LDC, a learned map from old to new features, but it is a single affine map that we solve in one step, with no training loop, and it moves the covariance of each class as well as its mean. We did not run these methods on our backbone. What we add is an analysis of what such a map does to low-rank traces in a Mamba learner, and of when it helps.
+
+\section{Sleep and Memory in the Brain}
+\label{sec:sleep_bio}
+
+The complementary learning systems theory \cite{mcclelland1995cls,kumaran2016cls} says the brain uses two memory systems. The hippocampus learns fast and stores recent experiences. The neocortex learns slowly and holds long-term knowledge. During sleep, the hippocampus replays recent activity in short bursts called sharp-wave ripples \cite{wilson1994reactivation,buzsakiHippocampalSharpWaveripple2015}, and this replay is thought to train the neocortex without wiping out what it already knows. A related idea, the synaptic homeostasis hypothesis \cite{tononi2014shy}, says sleep also scales connection strengths back to a balanced level.
+
+HippoCortex borrows the division of labour, not the biology itself. The awake phase learns each task quickly, as the hippocampus would. The sleep phase replays compact memories of all classes into the classifier, as the hippocampus trains the cortex. We also tested a version of homeostatic scaling on the classifier (Chapter~\ref{chap:results}).
 
 \section{Research Gap}
 \label{sec:research_gap}
 
-Despite recent progress in adapting continual learning to state space models, several critical gaps remain:
 \begin{enumerate}
-    \item \textbf{Lack of Integrated Replay in SSMs:} Existing state-space continual learning methods (like Inf-SSM and Mamba-CL) rely entirely on regularization or projection. In complex, long-sequence class-incremental task streams, projection-only methods suffer from rank saturation, while regularization-only methods struggle to prevent representation drift. Integrating a raw-data-free replay mechanism is essential to support these methods.
-    \item \textbf{High Computational Overhead of Generative Replay:} Traditional generative replay frameworks (like DGR) generate high-dimensional raw inputs, which is computationally expensive and prone to mode collapse. There is a clear need for a method that replays low-dimensional latent statistics rather than raw pixels, preserving the linear-time benefits of the underlying SSM.
-    \item \textbf{Deployment Gap on Deployed Edge Robotics:} No existing continual learning method for SSMs has been designed or validated for on-device edge robotics deployment under strict memory and power budgets.
+    \item \textbf{Mamba continual learners protect the backbone but not the classifier.} Mamba-CL and Inf-SSM keep features stable, but neither retrains the shared head on old classes, and CIL accuracy stays far below TIL.
+    \item \textbf{Class statistics replay has, to our knowledge, not been tested with Mamba learners.} Methods like SLCA were built for transformers. It was not known whether they work with a null-space-protected Mamba model or with Inf-SSM, how small the stored statistics can be, or what limits them.
+    \item \textbf{It is not clear when drift correction is worth it.} Most drift compensation moves only the means, and few studies ask how its value depends on how much the backbone drifts. For replay we need the whole distribution of a class, so its spread also has to be moved.
+    \item \textbf{Edge limits are rarely respected.} Few CL methods are designed with a fixed, small memory and no stored images, which a robot needs.
 \end{enumerate}
-
-This research addresses these gaps by proposing HippoCortex, which combines null-space gradient projection with a biologically-inspired Sharp Wave Ripple (SWR) hidden state generative replay.
 
 \section{Chapter Summary}
 \label{sec:lit_review_summary}
 
-Synthesizing these distinct theoretical threads reveals that while state space models offer compelling sequence modeling benefits, their adaptation to continual learning settings requires carefully balancing representation plasticity and parameter stability. Subspace projection and observability regularization provide a robust mathematical foundation for freezing critical features, yet they remain vulnerable to rank saturation and high memory overhead on edge hardware. By shifting the generative replay target from raw pixel space to the low-dimensional hidden state representations of Mamba, we can establish an efficient, constant-memory consolidation loop. This theoretical synthesis forms the basis of the HippoCortex framework, the detailed architectural design and mathematical formulation of which are developed in Chapter 3.
+Continual learning methods either protect weights, replay old data, or restrict updates to a null space. Mamba-CL brings the null-space idea to Mamba and keeps its features stable, but the shared classifier still forgets. Methods that replay class statistics can fix the classifier without images, and drift compensation can keep those statistics up to date. HippoCortex brings these two ideas to a Mamba backbone, with small low-rank class traces and a drift map that moves both their mean and spread. Chapter~\ref{chap:methodology} describes how.

@@ -1,118 +1,108 @@
 %% appendices/appendixA.tex
-%% ============================================================================
-%% APPENDIX A: SOURCE CODE
-%% ============================================================================
 
 \chapter{Source Code}
 \label{app:code}
 
-This appendix presents the core Python classes of the HippoCortex Stage 1 continual learning implementation.
+This appendix shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder. The full code, with its 421 unit tests, is in the project repository.
 
-\section{StatsBuffer Module}
-\label{sec:app_stats_buffer}
+\section{Drift Map}
+\label{sec:app_drift}
 
-The \texttt{StatsBuffer} class implements the per-task compact memory storage. It computes and stores the mean and variance of hidden states for completed tasks, ensuring that memory consumption scales strictly as $\mathcal{O}(T \times d_{\text{model}})$.
+The drift map of Equation~\ref{eq:map}: one ridge regression towards the identity, solved in closed form.
 
-\begin{lstlisting}[language=Python, caption={StatsBuffer Implementation}, label={lst:app_stats_buffer_code}]
-import torch
-from torch import Tensor
+\begin{lstlisting}[language=Python, caption={Fitting the drift map.}, label={lst:app_drift}]
+def fit_drift_map(old: Tensor, new: Tensor, ridge: float) -> tuple[Tensor, Tensor]:
+    """
+    Affine map new ~ old @ A + b by least squares with a ridge pulling A toward the identity:
+        A = (Xc^T Xc + lam I)^-1 (Xc^T Yc + lam I),  b = mean(new) - mean(old) @ A,
+    Xc / Yc centred, lam = ridge * trace(Xc^T Xc) / d (so ridge is scale-free).
+    """
+    old, new = old.double(), new.double()
+    mx, my = old.mean(0), new.mean(0)
+    xc, yc = old - mx, new - my
+    xtx = xc.T @ xc
+    d = xtx.shape[0]
+    lam = ridge * xtx.diagonal().sum() / d
+    eye = torch.eye(d, dtype=xtx.dtype, device=xtx.device)
+    a = torch.linalg.solve(xtx + lam * eye, xc.T @ yc + lam * eye)
+    return a.float(), (my - mx @ a).float()
 
-class StatsBuffer:
-    def __init__(self) -> None:
-        self._store: dict[int, tuple[Tensor, Tensor]] = {}
-
-    def update(self, task_id: int, hidden_states: Tensor) -> None:
-        """
-        Compute and store (mean, variance) for task_id.
-        Args:
-            task_id: Integer task index (0-based).
-            hidden_states: Shape (N, d_model) - hidden states collected
-                           across the training set of the completed task.
-        """
-        mu = hidden_states.mean(dim=0)
-        sigma2 = hidden_states.var(dim=0, unbiased=False)
-        self._store[task_id] = (mu, sigma2)
-
-    def get_stats(self, task_id: int) -> tuple[Tensor, Tensor]:
-        """
-        Return stored (mean, variance) for task_id.
-        Returns:
-            mu:     shape (d_model,)
-            sigma2: shape (d_model,)
-        """
-        if task_id not in self._store:
-            raise KeyError(f"Task {task_id} has not been stored yet.")
-        return self._store[task_id]
-
-    def task_ids(self) -> list[int]:
-        """Return sorted list of all stored task ids."""
-        return sorted(self._store.keys())
-
-    def memory_bytes(self) -> int:
-        """
-        Return exact byte count of all stored tensors.
-        Satisfies: bytes == len(task_ids) * d_model * 2 * element_size.
-        """
-        if not self._store:
-            return 0
-        first_mu = next(iter(self._store.values()))[0]
-        d_model = first_mu.shape[0]
-        element_size = first_mu.element_size()
-        return len(self._store) * d_model * 2 * element_size
 \end{lstlisting}
 
-\section{NullSpaceProjector Module}
-\label{sec:app_null_space_projector}
+\section{Class Traces}
+\label{sec:app_trace}
 
-The \texttt{NullSpaceProjector} class implements the gradient orthogonalisation logic. It performs incremental Singular Value Decomposition (SVD) and QR orthonormalisation to maintain a projection basis, projecting gradients into the null-space of prior task activations.
+The per-class trace: building it from features, moving it through the drift map (Equation~\ref{eq:move}), and drawing fake features (Equation~\ref{eq:sample}).
 
-\begin{lstlisting}[language=Python, caption={NullSpaceProjector Implementation}, label={lst:app_null_space_code}]
-import torch
-from torch import Tensor
+\begin{lstlisting}[language=Python, caption={The low-rank class trace.}, label={lst:app_trace}]
+class LowRankStats:
+    """Per-class mean, top-k eigenvectors / eigenvalues of the covariance, and the residual diagonal.
 
-class NullSpaceProjector:
-    def __init__(self, rank_budget: int = 200) -> None:
-        """
-        Args:
-            rank_budget: Maximum number of basis vectors to retain.
-        """
-        self.rank_budget = rank_budget
-        self._U: Tensor | None = None  # shape (d_model, k), k <= rank_budget
+    Sampling: mu + U (sqrt(lambda) * z1) + sqrt(residual) * z2, z ~ N(0, I): probabilistic PCA.
+    """
 
-    def update(self, hidden_states: Tensor) -> None:
-        """
-        Extend the basis U with new task's feature directions.
-        Args:
-            hidden_states: Shape (N, d_model) - completed task states.
-        """
-        _, S, Vt = torch.linalg.svd(hidden_states, full_matrices=False)
-        var = S ** 2
-        cumulative_ratio = torch.cumsum(var, dim=0) / var.sum()
-        r = int((cumulative_ratio < 0.99).sum().item()) + 1
-        r = min(r, Vt.shape[0])
-        new_dirs = Vt[:r].T
-        
-        if self._U is None:
-            combined = new_dirs
-        else:
-            combined = torch.cat([self._U, new_dirs], dim=1)
-            
-        Q, _ = torch.linalg.qr(combined)
-        k_new = min(Q.shape[1], self.rank_budget)
-        self._U = Q[:, :k_new]
+    def __init__(self, rank: int) -> None:
+        self.rank = rank
+        self.store: dict[int, tuple[Tensor, Tensor, Tensor, Tensor]] = {}
 
-    def project(self, grad: Tensor) -> Tensor:
-        """
-        Apply the null-space projection P = I - U @ U.T to a gradient tensor.
-        Args:
-            grad: Gradient of shape (..., d_model).
-        """
-        if self._U is None:
-            return grad
-        return grad - (grad @ self._U) @ self._U.T
+    def update(self, c: int, x: Tensor) -> None:
+        x = x.float()
+        mu = x.mean(0)
+        xc = x - mu
+        self._set(c, mu, xc.T @ xc / len(x))
 
-    @property
-    def current_rank(self) -> int:
-        """Number of basis vectors currently stored."""
-        return 0 if self._U is None else self._U.shape[1]
+    def covariance(self, c: int) -> Tensor:
+        """The covariance the stored trace stands for: U diag(lambda) U^T + diag(residual)."""
+        _, u, lam, resid = self.store[c]
+        return (u * lam) @ u.T + torch.diag(resid)
+
+    def transform(self, c: int, a: Tensor, b: Tensor, extra_cov: Tensor | None = None) -> None:
+        """Push class c's trace through x -> x A + b: mean -> mu A + b, covariance -> A^T C A (+ extra_cov),
+        re-factored into rank + residual diagonal."""
+        mu = self.store[c][0]
+        a, b = a.to(mu), b.to(mu)
+        cov = a.T @ self.covariance(c) @ a
+        if extra_cov is not None:
+            cov = cov + extra_cov.to(cov)
+        self._set(c, mu @ a + b, (cov + cov.T) / 2)
+
+    def move(self, c: int, mu: Tensor, cov_scale: float) -> None:
+        """Set class c's mean to mu and scale its covariance by cov_scale (its shape is kept)."""
+        _, u, lam, resid = self.store[c]
+        self.store[c] = (mu.to(u), u, lam * cov_scale, resid * cov_scale)
+
+    def _set(self, c: int, mu: Tensor, cov: Tensor) -> None:
+        evals, evecs = torch.linalg.eigh(cov)  # ascending
+        k = min(self.rank, len(mu))
+        evals, evecs = evals.flip(0)[:k].clamp_min(0), evecs.flip(1)[:, :k]
+        resid = (cov.diagonal() - (evecs ** 2 * evals).sum(1)).clamp_min(0)
+        self.store[c] = (mu, evecs, evals, resid)
+
+    def sample(self, c: int, n: int, g: torch.Generator) -> Tensor:
+        mu, u, lam, resid = self.store[c]
+        z1 = torch.randn(n, len(lam), generator=g).to(mu.device)
+        z2 = torch.randn(n, len(mu), generator=g).to(mu.device)
+        return mu + (z1 * lam.sqrt()) @ u.T + z2 * resid.sqrt()
+
+    def shift(self, c: int, delta: Tensor) -> None:
+        """Move the stored mean of class c (drift compensation); the covariance is kept."""
+        mu, u, lam, resid = self.store[c]
+        self.store[c] = (mu + delta.to(mu), u, lam, resid)
+\end{lstlisting}
+
+\section{Training the Head Copy}
+\label{sec:app_head}
+
+\begin{lstlisting}[language=Python, caption={One sleep: training the head copy on fake features.}, label={lst:app_head}]
+    def _train_head(self, head: nn.Linear, x: Tensor, y: Tensor, hi: int) -> float:
+        """CE over logits[:, :hi]: only rows < hi get a gradient (Adam, no weight decay, so the rest stay)."""
+        opt = torch.optim.Adam(head.parameters(), lr=self.lr)
+        loss = torch.zeros(())
+        for _ in range(self.steps):
+            idx = torch.randint(0, len(x), (min(self.batch, len(x)),), generator=self.g).to(self.device)
+            loss = F.cross_entropy(head(x[idx])[:, :hi], y[idx])
+            opt.zero_grad()
+            loss.backward()
+            opt.step()
+        return loss.item()
 \end{lstlisting}
