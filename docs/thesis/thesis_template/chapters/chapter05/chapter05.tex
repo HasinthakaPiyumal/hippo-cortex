@@ -17,7 +17,7 @@ The work changed direction twice, and both changes came from the numbers. Our pr
 \label{sec:contributions}
 
 \begin{enumerate}
-    \item \textbf{The classifier, not the backbone, forgets.} On CIFAR-100 in ten tasks, Mamba-CL keeps 96.5\% accuracy when told the task but reaches only 62.3\% when not told.
+    \item \textbf{The classifier, not the backbone, forgets.} On CIFAR-100 in ten tasks, in Inf-SSM's training setup, Mamba-CL keeps 96.5\% accuracy when told the task but reaches only 62.3\% when not told.
     \item \textbf{Small class traces are enough.} A mean and 16 main directions per class, 27.7\,KB each, replay almost as well as all real features, at about 1/28 of the memory and with no images.
     \item \textbf{Sleep is a plug-in that helps both learners.} With Mamba-CL, HippoCortex raised AA from 62.3\% to 74.7\% on CIFAR-100 (three seeds), from 80.0\% to 83.7\% in Mamba-CL's own setup, from 68.8\% to 73.1\% on ImageNet-R and from 72.3\% to 87.9\% on Caltech-256 (one seed). Added unchanged to Inf-SSM on ImageNet-R, it raised AA from 32.0\% to 56.6\% and cut forgetting from 49.6 to 15.0 points.
     \item \textbf{The value of the drift map grows with drift.} With Mamba-CL, stale traces give almost all the accuracy and the map mainly halves forgetting (34.4 to 10.8 points on CIFAR-100, 13.5 to 2.7 on ImageNet-R). Without the projection the map adds 9.2 points, and with Inf-SSM stale traces do harm while the map adds 33.4.
@@ -94,4 +94,4 @@ The work changed direction twice, and both changes came from the numbers. Our pr
 \section{Concluding Remarks}
 \label{sec:concluding_remarks}
 
-The idea of sleep, borrowed loosely from how the hippocampus replays memories, turned out to be a simple and effective fix for Mamba continual learners. A few kilobytes per class and a few seconds of extra training per task raised accuracy by 3.7 to 24.6 points across two learners and three datasets, and lowered forgetting in every setting we tested. How much the drift map matters depends on how far the learner lets old classes drift. The method still has a clear weak point, the newest task, and protecting it is the first piece of future work. After that, the next step is to run the same loop on the robot itself.
+The idea of sleep, borrowed loosely from how the hippocampus replays memories, turned out to be a simple and effective fix for Mamba continual learners. About 28 kilobytes per class and a few seconds of extra training per task raised accuracy by 3.7 to 24.6 points across two learners and three datasets, and lowered forgetting in every setting we tested. How much the drift map matters depends on how far the learner lets old classes drift. The method still has a clear weak point, the newest task, and protecting it is the first piece of future work. After that, the next step is to run the same loop on the robot itself.
