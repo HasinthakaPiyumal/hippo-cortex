@@ -9,9 +9,9 @@ Every component is imported from the repository and used read-only, on synthetic
   feature projection  NullSpaceProjector per rank budget: update time, kept rank, orthogonality
   param null space    ParamNullSpace: collection and SVD time, null dimensions from the knee,
                       covariance + projector memory, update norm kept per eta
-  lowrank stats       LowRankStats per rank: bytes, covariance error, sampling time
-  drift map           fit_drift_map per ridge: solve time, conditioning, residual, trace ratio
-  sleep head copy     head copy + one retraining step per head size
+  lowrank stats       LowRankStats (the PPCA trace) per rank: bytes, covariance error, sampling
+  drift map           fit_drift_map per ridge: solve time, conditioning, recovery, trace shrinkage
+  sleep scaling       SleepPhase head copy + retraining time per number of seen classes
 
 --quick needs no dataset, checkpoint or GPU. Its backbone is TinyDefocus, which has no
 IntermReaders, so ParamNullSpace runs on a two-block, 32-d Vim-small instead. Without --quick
@@ -38,7 +38,7 @@ from torch.utils.data import DataLoader, TensorDataset
 
 from hippocortex.cl.null_space_projector import NullSpaceProjector
 from hippocortex.cl.param_null_space import ParamNullSpace, adaptive_threshold, batch_cov
-from hippocortex.cl.sleep import LowRankStats, fit_drift_map
+from hippocortex.cl.sleep import LowRankStats, SleepPhase, fit_drift_map
 from hippocortex.models.backbone import MambaBackbone, _build_vim_small
 from hippocortex.models.fake_defocus import TinyDefocus
 
@@ -49,6 +49,10 @@ VIM_SMALL = dict(depth=24, d_inner=768, directions=2)  # embed_dim 384, expand 2
 VIM_SMALL_TOKENS = 197  # 14 x 14 patches + cls token at 224 px
 FEATURE_DIM = 384  # synthetic features: Vim-small's pre-logits width
 LOWRANK_RANKS = (4, 8, 16, 32, 64)
+CLASS_IMAGES = 500  # training images per Split-CIFAR100 class
+TASK_CLASSES = 10  # classes per task
+N_TASKS = 10  # a task-0 trace goes through the drift maps of the N_TASKS - 1 later tasks
+SLEEP_FEATURES_PER_CLASS = 64
 
 
 # ── arguments ──────────────────────────────────────────────────────────────────
@@ -337,67 +341,96 @@ def profile_param_null_space(backbone: MambaBackbone, name: str, config: dict, e
 # ── sleep: PPCA traces, drift map, head retraining ─────────────────────────────
 
 
-def profile_lowrank_stats(feature_dim: int, seed: int, device: torch.device, repeats: int) -> list[dict]:
+def profile_lowrank_stats(seed: int, device: torch.device, warmup: int, repeats: int) -> dict:
+    gen = torch.Generator().manual_seed(seed)
+    x = (_features(CLASS_IMAGES, FEATURE_DIM, 24.0, gen) + 2 * torch.randn(FEATURE_DIM, generator=gen)).to(device)
+    xc = x - x.mean(0)
+    target = xc.T @ xc / len(x)  # what LowRankStats.update factorises (divided by N, not N - 1)
+    samples = 200  # SleepPhase's samples_per_class
     rows = []
     for rank in LOWRANK_RANKS:
-        rank = min(rank, feature_dim)
         stats = LowRankStats(rank)
-        samples = torch.randn(max(64, feature_dim * 2), feature_dim, device=device)
-        start = time.perf_counter()
-        stats.update(0, samples)
-        covariance_ms = (time.perf_counter() - start) * 1000
-        target = torch.cov(samples.T)
-        gen = torch.Generator().manual_seed(seed)
-        rows.append({"rank": rank, "memory_bytes": stats.memory_bytes(),
+        fit = _latency(lambda: stats.update(0, x), warmup, repeats, device)
+        sample_gen = torch.Generator().manual_seed(seed)
+        sample = _latency(lambda: stats.sample(0, samples, sample_gen), warmup, repeats, device)
+        rows.append({"rank": rank, "bytes_per_class": stats.memory_bytes(),
+                     "bytes_100_classes": 100 * stats.memory_bytes(),
                      "relative_covariance_error": float((stats.covariance(0) - target).norm() / target.norm()),
-                     "covariance_ms": covariance_ms,
-                     "sample_ms": _latency(lambda: stats.sample(0, 32, gen), 1, repeats, device)["p50_ms"]})
-    return rows
+                     "fit": fit, "sample": sample})
+    full = 4 * (FEATURE_DIM + FEATURE_DIM * (FEATURE_DIM + 1) // 2)  # SleepPhase.memory_bytes, class_full
+    return {"feature_dim": FEATURE_DIM, "class_images": CLASS_IMAGES, "samples": samples,
+            "full_covariance_bytes_per_class": full, "ranks": rows}
 
 
-def profile_drift_map(ridges: list[float], feature_dim: int, device: torch.device) -> list[dict]:
-    d = max(32, feature_dim)
-    old = torch.randn(max(64, d * 2), d, device=device)
-    true_a = torch.eye(d, device=device) * .9 + torch.randn(d, d, device=device) * (.01 / d)
-    true_b = torch.randn(d, device=device) * .1
-    new = old @ true_a + true_b
-    sigma = torch.cov(new.T)
-    centred = old.double() - old.double().mean(0)
-    gram = centred.T @ centred
-    eye = torch.eye(d, device=device, dtype=torch.double)
+def profile_drift_map(ridges: list[float], seed: int, device: torch.device, warmup: int, repeats: int) -> dict:
+    """
+    fit_drift_map on one task's features before / after a known drift: a contraction of up to
+    15% along random directions, a slight rotation, a shift and change no affine map explains.
+    """
+    gen = torch.Generator().manual_seed(seed)
+    d, n = FEATURE_DIM, TASK_CLASSES * CLASS_IMAGES
+    old = _features(n, d, 96.0, gen) + torch.randn(d, generator=gen)
+    q, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+    a_true = (q * torch.linspace(1.0, 0.85, d)) @ q.T + 0.02 * torch.randn(d, d, generator=gen) / math.sqrt(d)
+    b_true = 0.1 * torch.randn(d, generator=gen)
+    new = old @ a_true + b_true + 0.02 * torch.randn(n, d, generator=gen)
+    old, new, a_true, b_true = old.to(device), new.to(device), a_true.to(device), b_true.to(device)
+
+    xc = (old - old.mean(0)).double()
+    xtx = xc.T @ xc
+    sigma = xtx / (n - 1)
+    eye = torch.eye(d, dtype=torch.float64, device=device)
+    steps = N_TASKS - 1
+
+    def trace_ratios(a: Tensor) -> tuple[float, float]:
+        """tr(A^T S A) / tr(S) after one and after `steps` pushes of the covariance S."""
+        a, cov, out = a.double(), sigma, []
+        for _ in range(steps):
+            cov = a.T @ cov @ a
+            out.append(float(torch.trace(cov) / torch.trace(sigma)))
+        return out[0], out[-1]
+
     rows = []
     for ridge in ridges:
-        start = time.perf_counter()
+        timing = _latency(lambda: fit_drift_map(old, new, ridge), warmup, repeats, device)
         a, b = fit_drift_map(old, new, ridge)
-        solve_ms = (time.perf_counter() - start) * 1000
-        residual = new.double() - (old.double() @ a.double() + b.double())
-        rows.append({"ridge": ridge, "solve_ms": solve_ms,
-                     "condition_number": float(torch.linalg.cond(gram + ridge * gram.diagonal().sum() / d * eye)),
-                     "affine_recovery_rmse": float(residual.square().mean().sqrt()),
-                     "trace_width_ratio": float(torch.trace(a.T @ sigma @ a) / torch.trace(sigma))})
-    return rows
+        lam = ridge * xtx.diagonal().sum() / d  # fit_drift_map's scale-free ridge
+        one, final = trace_ratios(a)
+        rows.append({"ridge": ridge, "solve": timing, "condition_number": float(torch.linalg.cond(xtx + lam * eye)),
+                     "residual_rmse": float((new - (old @ a + b)).square().mean().sqrt()),
+                     "a_relative_error": float((a - a_true).norm() / a_true.norm()),
+                     "b_relative_error": float((b - b_true).norm() / b_true.norm()),
+                     "trace_ratio_1_step": one, "trace_ratio_final": final})
+    true_one, true_final = trace_ratios(a_true)
+    return {"feature_dim": d, "samples": n, "steps": steps,
+            "true_map": {"trace_ratio_1_step": true_one, "trace_ratio_final": true_final}, "ridges": rows}
 
 
-def profile_sleep_scaling(class_counts: list[int], feature_dim: int, device: torch.device, warmup: int,
-                          repeats: int) -> list[dict]:
+def profile_sleep_scaling(class_counts: list[int], quick: bool, seed: int, device: torch.device, warmup: int,
+                          repeats: int) -> dict:
+    """
+    One SleepPhase.sleep() for the last task of `total` classes: copy its head rows, fit the new
+    classes' traces, replay every seen class and retrain the head copy. Earlier tasks run untimed.
+    """
+    gen = torch.Generator().manual_seed(seed)
+    samples, steps = (50, 50) if quick else (200, 200)  # SleepPhase's defaults: 200 and 200
     rows = []
-    for nclass in class_counts:
-        head = nn.Linear(feature_dim, nclass).to(device)
-        new_head = nn.Linear(feature_dim, nclass).to(device)
-        optimizer = torch.optim.SGD(new_head.parameters(), lr=0.01)
-        replay_feats = torch.randn(32, feature_dim, device=device)
-        replay_labels = torch.randint(nclass, (32,), device=device)
-
-        def copy_head() -> None:
-            with torch.no_grad():
-                new_head.weight.copy_(head.weight)
-                new_head.bias.copy_(head.bias)
-            optimizer.zero_grad(set_to_none=True)
-            nn.functional.cross_entropy(new_head(replay_feats), replay_labels).backward()
-            optimizer.step()
-
-        rows.append({"class_count": nclass, "copy_and_retrain_step": _latency(copy_head, warmup, repeats, device)})
-    return rows
+    for total in class_counts:
+        lo = total - min(TASK_CLASSES, total)
+        labels = torch.arange(total).repeat_interleave(SLEEP_FEATURES_PER_CLASS)
+        feats = 2 * torch.randn(total, FEATURE_DIM, generator=gen)[labels]
+        feats = feats + torch.randn(len(labels), FEATURE_DIM, generator=gen)
+        head = nn.Linear(FEATURE_DIM, total).to(device)
+        sleep = SleepPhase(FEATURE_DIM, total, variants=("class_lowrank",), samples_per_class=samples,
+                           steps=steps, seed=seed, device=device)
+        if lo:
+            sleep.sleep(feats[labels < lo], labels[labels < lo], head, 0, lo)
+        last = labels >= lo
+        timing = _latency(lambda: sleep.sleep(feats[last], labels[last], head, lo, total), warmup, repeats, device)
+        rows.append({"class_count": total, "new_classes": total - lo, "replay_samples": total * samples,
+                     "sleep": timing})
+    return {"feature_dim": FEATURE_DIM, "variant": "class_lowrank", "samples_per_class": samples, "steps": steps,
+            "class_counts": rows}
 
 
 # ── report ─────────────────────────────────────────────────────────────────────
@@ -459,24 +492,38 @@ def _markdown(report: dict) -> str:
                   [[f"{r['eta']:.2f}", f"{r['retained_update_norm']:.4f}", f"{r['predicted_retained_update_norm']:.4f}",
                     f"{r['null_space_share']:.4f}"] for r in pns["projection_strength"]])
 
-    out += ["## Sleep-side diagnostics", ""]
-    out += _table(["LowRankStats rank", "Bytes", "Covariance error", "Sampling p50"],
-                  [[r["rank"], f"{r['memory_bytes']:,}", f"{r['relative_covariance_error']:.3f}", f"{r['sample_ms']:.3f}"]
-                   for r in report["lowrank_stats"]])
-    out += _table(["fit_drift_map ridge", "Solve", "Condition", "RMSE", "Trace ratio"],
-                  [[f"{r['ridge']:g}", f"{r['solve_ms']:.3f}", f"{r['condition_number']:.2f}",
-                    f"{r['affine_recovery_rmse']:.3e}", f"{r['trace_width_ratio']:.3f}"] for r in report["drift_map"]])
-    out += _table(["Head classes", "copy + retrain p50", "copy + retrain p95"],
-                  [[r["class_count"], _ms(r["copy_and_retrain_step"]), _ms(r["copy_and_retrain_step"], "p95_ms")]
-                   for r in report["sleep_head_copy"]])
+    ls, dm, sl = report["lowrank_stats"], report["drift_map"], report["sleep_scaling"]
+    out += ["## PPCA traces (LowRankStats)", "",
+            f"{ls['class_images']} features of one {ls['feature_dim']}-d class, {ls['samples']} samples drawn; "
+            f"a full covariance (class_full) is {ls['full_covariance_bytes_per_class']:,} bytes per class.", ""]
+    out += _table(["Rank", "Bytes / class", "Bytes, 100 classes", "Covariance error", "fit p50", "sample p50"],
+                  [[r["rank"], f"{r['bytes_per_class']:,}", f"{r['bytes_100_classes']:,}",
+                    f"{r['relative_covariance_error']:.4f}", _ms(r["fit"]), _ms(r["sample"])] for r in ls["ranks"]])
+    out += ["## Drift map (fit_drift_map)", "",
+            f"{dm['samples']} features of one task before / after a known affine drift. Trace ratio = "
+            f"tr(A^T S A) / tr(S) after one push and after {dm['steps']} (a task-0 trace in a 10-task run).", ""]
+    out += _table(["Ridge", "solve p50", "Condition", "Residual RMSE", "A error", "b error", "Trace ratio, 1",
+                   f"Trace ratio, {dm['steps']}"],
+                  [[f"{r['ridge']:g}", _ms(r["solve"]), f"{r['condition_number']:.1f}", f"{r['residual_rmse']:.4f}",
+                    f"{r['a_relative_error']:.4f}", f"{r['b_relative_error']:.4f}", f"{r['trace_ratio_1_step']:.4f}",
+                    f"{r['trace_ratio_final']:.4f}"] for r in dm["ridges"]]
+                  + [["true map", "", "", "", "", "", f"{dm['true_map']['trace_ratio_1_step']:.4f}",
+                      f"{dm['true_map']['trace_ratio_final']:.4f}"]])
+    out += ["## Sleep head retraining (SleepPhase)", "",
+            f"`{sl['variant']}` on {sl['feature_dim']}-d features: one sleep() for the last task "
+            f"({TASK_CLASSES} new classes), {sl['samples_per_class']} replayed samples per seen class, "
+            f"{sl['steps']} Adam steps.", ""]
+    out += _table(["Seen classes", "Replay samples", "sleep p50", "sleep p95", "sleep p99"],
+                  [[r["class_count"], f"{r['replay_samples']:,}", _ms(r["sleep"]), _ms(r["sleep"], "p95_ms"),
+                    _ms(r["sleep"], "p99_ms")] for r in sl["class_counts"]])
     return "\n".join(out)
 
 
 def profile(args: argparse.Namespace) -> dict:
     device = args.device
     warmup, repeats = (2, 10) if args.quick else (5, 30)
+    sleep_warmup, sleep_repeats = (1, 3) if args.quick else (1, 5)
     backbones, latency_name, reader_name = build_backbones(args)
-    feature_dim = backbones[latency_name].feature_dim
     reader_config = (dict(depth=TINY_VIM["depth"], d_inner=2 * TINY_VIM["embed_dim"], directions=2)
                      if args.quick else VIM_SMALL)
     return {
@@ -492,9 +539,10 @@ def profile(args: argparse.Namespace) -> dict:
         "feature_projection": profile_feature_projection(args.ranks, args.seed, device, warmup, repeats),
         "param_null_space": profile_param_null_space(backbones[reader_name], reader_name, reader_config, args.etas,
                                                      args.seed, device, warmup, repeats),
-        "lowrank_stats": profile_lowrank_stats(feature_dim, args.seed, device, repeats),
-        "drift_map": profile_drift_map(args.ridges, feature_dim, device),
-        "sleep_head_copy": profile_sleep_scaling(args.class_counts, feature_dim, device, warmup, repeats),
+        "lowrank_stats": profile_lowrank_stats(args.seed, device, warmup, repeats),
+        "drift_map": profile_drift_map(args.ridges, args.seed, device, warmup, repeats),
+        "sleep_scaling": profile_sleep_scaling(args.class_counts, args.quick, args.seed, device, sleep_warmup,
+                                               sleep_repeats),
     }
 
 
