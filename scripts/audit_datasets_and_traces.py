@@ -129,10 +129,40 @@ def folders(root, temp, name, classes, samples):
     return path
 
 
+def image_labels():
+    # Use paths as sample IDs to exercise __getitem__ without decoding images.
+    targets = list(range(200)) * 2
+    folder = SimpleNamespace(targets=targets, samples=list(enumerate(targets)), loader=int)
+    selected = list(range(399, 199, -1))
+    for protocol in ("inf_ssm", "mamba_cl"):
+        for classes in ir.get_task_classes(protocol).values():
+            view = ir._TaskDataset(folder, selected, classes, int)
+            expected = sorted((200 + label, local) for local, label in enumerate(classes))
+            check([view[i] for i in range(len(view))] == expected, f"{protocol} remapping")
+    return "All 200 labels in both protocols"
+
+
+def image_tasks():
+    for protocol, tasks in (("inf_ssm", 10), ("mamba_cl", 20)):
+        width = 200 // tasks
+        for seed in (None, 17):
+            groups = ir.get_task_classes(protocol, seed=seed)
+            order = np.arange(200)
+            if protocol == "mamba_cl":
+                rng = np.random.Generator(np.random.PCG64(2024 if seed is None else seed))
+                rng.shuffle(order)
+            expected = order.reshape(tasks, width).tolist()
+            check(groups == dict(enumerate(expected)), f"{protocol} class order, seed={seed}")
+    return "Natural 10x20 and PCG64 20x10"
+
+
 def imagenet(root, temp):
     data = datasets.ImageFolder(folders(root, temp, "imagenet-r", 200, 2))
     check(len(data.classes) == 200, "expected 200 folders")
-    n = len(data)
+    return verify_partition(len(data))
+
+
+def verify_partition(n):
     generator = torch.Generator().manual_seed(0)
     order = torch.randperm(n, generator=generator)
     b = int(.8*n)
@@ -186,8 +216,30 @@ def buffer_audit():
             torch.testing.assert_close(mean, x.double().mean(0).to(dtype))
             torch.testing.assert_close(variance, x.double().var(0, unbiased=False).to(dtype))
             check(buf.memory_bytes() == (task+1)*8*x.element_size(), str(dtype))
-        sizes[str(dtype)] = buf.memory_bytes()
+        before = buf.memory_bytes()
+        buf.update(1, x[:1])
+        check(buf.task_ids() == [0, 1] and buf.memory_bytes() == before, "overwrite accounting")
+        torch.testing.assert_close(buf.get_stats(0)[0], x.mean(0))
+        torch.testing.assert_close(buf.get_stats(1)[0], x[0])
+        torch.testing.assert_close(buf.get_stats(1)[1], torch.zeros_like(x[0]))
+        sizes[str(dtype)] = before
     return sizes
+
+
+def covariance_audit():
+    x = torch.randn(96, 24, generator=torch.Generator().manual_seed(37))
+    x[:, 1] += 2 * x[:, 0]
+    centered = x - x.mean(0)
+    expected = centered.T @ centered / len(x)
+    for rank in (16, 24):
+        trace = LowRankStats(rank)
+        trace.update(0, x)
+        actual = trace.covariance(0)
+        torch.testing.assert_close(actual.diagonal(), expected.diagonal())
+        check(torch.linalg.eigvalsh(actual).min() >= -1e-5, "negative covariance eigenvalue")
+        if rank == 24:
+            torch.testing.assert_close(actual, expected)
+    return "Rank 16 preserves diagonal, full rank recovers covariance"
 
 
 def scaling():
@@ -218,6 +270,9 @@ def generator_audit(seed):
         mse = (rec-x).square().mean()
         kl = (mu.square() + logvar.expm1() - logvar).mean()/2
         torch.testing.assert_close(model.elbo_loss(rec, x, mu, logvar), mse + kl)
+        for beta in (0.0, 0.25, 2.0):
+            weighted = model.elbo_loss(rec, x, mu, logvar, beta=beta)
+            torch.testing.assert_close(weighted, mse + beta * kl)
         check(torch.isfinite(mse + kl) and kl >= 0, "invalid loss")
         for data in (x[:1], x):
             buf = StatsBuffer()
@@ -279,11 +334,20 @@ def fidelity(seed):
                    cvae=model.sample(0, 2048, (mean, var)),
                    ppca=torch.cat([ppca.sample(i, 1024, g) for i in range(2)]))
     result = {}
+    centers = torch.stack([cluster.mean(0) for cluster in clusters])
+
+    def radius(points):
+        return torch.cdist(points, centers).amin(dim=1).mean()
+
+    reference_radius = radius(x)
     for name, y in samples.items():
         error = (y.mean(0)-mean).norm()
         ratio = y.var(0, unbiased=False).sum()/var.sum()
         check(torch.isfinite(error + ratio) and ratio > 0, name)
-        result[name] = dict(mean_l2=error.item(), variance_ratio=ratio.item())
+        relative_radius = radius(y) / reference_radius
+        check(torch.isfinite(relative_radius), f"{name} cluster distance")
+        result[name] = dict(mean_l2=error.item(), variance_ratio=ratio.item(),
+                            radius_ratio=relative_radius.item())
     return result
 
 
@@ -296,12 +360,22 @@ def main():
     parser.add_argument("--out-md", type=Path)
     parser.add_argument("--out-json", type=Path)
     args = parser.parse_args()
+    if not 0 <= args.seed < 2**64:
+        parser.error("--seed must be an unsigned 64-bit integer")
+    if args.out_md and args.out_json:
+        md, js = args.out_md, args.out_json
+        if md.resolve() == js.resolve() or (md.exists() and js.exists() and md.samefile(js)):
+            parser.error("--out-md and --out-json must use distinct files")
+    for path in (args.out_md, args.out_json):
+        if path and (path.is_dir() or not path.parent.is_dir()):
+            parser.error(f"expected a file in an existing directory: {path}")
     torch.set_num_threads(1)
     torch.manual_seed(args.seed)
     baseline = runpy.run_path(str(BASE / "cl_datasets.py"))
     root = args.data_root
     audits = {
         "StatsBuffer": buffer_audit,
+        "PPCA covariance": covariance_audit,
         "Scaling": scaling,
         "Generator": lambda: generator_audit(args.seed),
         "CVAE checkpoint": lambda: checkpoint(args.seed),
@@ -309,6 +383,9 @@ def main():
         "Saved CIFAR split": lambda: saved_split(root, temp, args.seed),
         "CIFAR": lambda: cifar(root, args.seed),
         "Mamba-CL": lambda: manifests(root),
+        "Split rounding": lambda: verify_partition(257),
+        "ImageNet-R tasks": image_tasks,
+        "ImageNet-R labels": image_labels,
         "ImageNet-R": lambda: imagenet(root, temp),
         "Caltech": lambda: caltech(root, temp, baseline),
         "Transforms": lambda: transforms(baseline),
@@ -336,11 +413,19 @@ def main():
                 detail = value
             results[name] = dict(status=status, result=value)
             rows.append(f"| {name} | {status} | {detail.replace('|', '/')} |")
+    if results["Scaling"]["status"] == "PASS":
+        rows.extend(["", "## Replay memory in bytes", "",
+                     "| Classes | Buffer + CVAE | PPCA payload | PPCA backing | Raw features |",
+                     "|---:|---:|---:|---:|---:|"])
+        for point in results["Scaling"]["result"]:
+            combined = point["stats"] + point["generator"]
+            rows.append(f"| {point['classes']} | {combined:,} | {point['ppca']:,} "
+                        f"| {point['ppca_backing']:,} | {point['raw']:,} |")
     if results["Fidelity"]["status"] == "PASS":
         rows.extend(["", "## Two-cluster replay", "",
-                     "| Method | Mean L2 | Variance ratio |", "|---|---:|---:|"])
+                     "| Method | Mean L2 | Variance ratio | Radius ratio |", "|---|---:|---:|---:|"])
         for method, metrics in results["Fidelity"]["result"].items():
-            rows.append(f"| {method} | {metrics['mean_l2']:.5f} | {metrics['variance_ratio']:.5f} |")
+            rows.append(f"| {method} | {metrics['mean_l2']:.5f} | {metrics['variance_ratio']:.5f} | {metrics['radius_ratio']:.5f} |")
     report = "\n".join(rows) + "\n"
     print(report)
     if args.out_md:
