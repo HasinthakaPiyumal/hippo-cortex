@@ -45,10 +45,10 @@ side mapping together.
 
 `adaptive_threshold` uses a second-difference knee in the descending singular spectrum; at 128 or
 more values it smooths the spectrum first. The chosen index and following directions are treated
-as the null space. As `||N||_F = sqrt(k)` for a rank-`k` orthogonal projector, the protected
-directions are scaled by `1 - eta + eta / sqrt(k)`. The remaining directions are scaled by
-`1 - eta`. Thus larger `eta` suppresses movement outside the null space more strongly, while the
-normalized null component is also scaled; it is not an unscaled identity on the null directions.
+as the null space. As `||N||_F = sqrt(k)` for a rank-`k` orthogonal projector, the `k` null-space
+directions are scaled by `1 - eta + eta / sqrt(k)` and the protected directions by `1 - eta`. Thus
+larger `eta` suppresses movement in the protected directions more strongly, while the normalized
+null component is also scaled; it is not an unscaled identity on the null directions.
 
 ## Shared-head logit replay
 
@@ -58,9 +58,11 @@ from earlier tasks' generator statistics under `no_grad`, then distills the curr
 against that frozen snapshot. The KL is multiplied by `T^2` and the configured replay weight.
 `replay_kd_classes="old"` uses only classes seen before the task; `"seen"` also includes the
 current task's columns, preserving the teacher's low probability for new classes on old states.
-Replay is absent on task zero, with per-task heads, or when replay weight is zero. During warmup,
-only the current task's head rows are trained; the cross-task replay path is in the joint phase,
-so changing warmup length changes when that distillation starts.
+Replay is absent on task zero, with per-task heads, or when replay weight is zero. Warmup (Phase 1)
+already runs the cross-entropy over every seen class, so it lowers the old classes' logits, but it
+has no replay term. The teacher is snapshotted before warmup and only the joint phase distils back
+toward it, so a longer warmup lets the old columns drift for longer before replay acts. With
+`null_space: param` the warmup's backbone updates are projected as well.
 
 ## Persistent continual-learning memory
 
@@ -93,6 +95,7 @@ and compact per-class feature distributions, respectively.
   covariance normalization, and that features are finite and have the configured dimension.
 
 For local measurements without datasets or downloads, run
-`python scripts/profile_projection_and_sleep.py --quick`. Its synthetic per-parameter diagnostics
-exercise the repository's threshold and projection math; actual `ParamNullSpace.collect` timing
-requires a checkpointed backbone with `IntermReader` hooks.
+`python scripts/profile_projection_and_sleep.py --quick` (under a minute on a two-core laptop CPU).
+TinyDefocus has no `IntermReader`s, so quick mode runs `ParamNullSpace.collect()` and `update()` on
+a randomly initialised two-block, 32-d Vim-small, and extrapolates `update()` to Vim-small's 216
+matrices from one timed 768-d SVD. Without `--quick` both use a full Vim-small at 224 px.
