@@ -330,7 +330,7 @@ def profile_param_null_space(backbone: MambaBackbone, name: str, config: dict, e
             "knee_checks": [_planted_knee(VIM_SMALL["d_inner"], 96, gen), _planted_knee(64, 8, gen)],
             "vim_small_reader": {"dim": VIM_SMALL["d_inner"], "batch_cov": cov_timing, "svd": svd_timing,
                                  "matrices": vim_small["matrices"],
-                                 "update_estimate_s": vim_small["matrices"] * svd_timing["p50_ms"] / 1000},
+                                 "svd_estimate_s": vim_small["matrices"] * svd_timing["p50_ms"] / 1000},
             "memory": memory, "projection_strength": strength}
 
 
@@ -471,7 +471,8 @@ def _markdown(report: dict) -> str:
             f"`{pns['model']}`, random weights: {pns['readers']} readers; collect() over {pns['images']} images "
             f"{pns['collect_ms']:.1f} ms, update() (SVD + projectors) {_ms(pns['update'])} ms. One "
             f"{vim['dim']}-d Vim-small reader: batch_cov {_ms(vim['batch_cov'])} ms, SVD {_ms(vim['svd'])} ms, "
-            f"so update() on all {vim['matrices']} Vim-small matrices takes about {vim['update_estimate_s']:.1f} s.",
+            f"so the SVDs alone for all {vim['matrices']} Vim-small matrices take about "
+            f"{vim['svd_estimate_s']:.1f} s; update() adds the knee and projector products on top.",
             "", "Null directions per reader (knee of each covariance spectrum):", ""]
     out += _table(["Reader", "Null ratio"], [[r, f"{v:.3f}"] for r, v in pns["null_ratio_by_reader"].items()])
     out += ["adaptive_threshold on planted spectra:", ""]

@@ -149,5 +149,7 @@ trainer (`null_space: param`, the default) and the third in its sleep phase.
 For local measurements without datasets or downloads, run
 `python scripts/profile_projection_and_sleep.py --quick` (under a minute on a two-core laptop CPU).
 TinyDefocus has no `IntermReader`s, so quick mode runs `ParamNullSpace.collect()` and `update()` on
-a randomly initialised two-block, 32-d Vim-small, and extrapolates `update()` to Vim-small's 216
-matrices from one timed 768-d SVD. Without `--quick` both use a full Vim-small at 224 px.
+a randomly initialised two-block, 32-d Vim-small. From one timed 768-d SVD it extrapolates the SVD
+time of `update()` on Vim-small's 216 matrices; that is a lower bound, as `update()` also finds each
+knee and builds each projector (on a two-core CPU, 31 s of SVDs against 53 s for the real call).
+Without `--quick` both use a full Vim-small at 224 px.
