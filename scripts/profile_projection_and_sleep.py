@@ -1,8 +1,29 @@
 #!/usr/bin/env python3
-"""CPU-friendly diagnostics for Stage 1 projection and shared-head replay components."""
+"""
+Profile the Stage 1 backbone, null-space projection and sleep replay components.
+
+Every component is imported from the repository and used read-only, on synthetic inputs:
+
+  backbone            parameters per selective-scan group (x_proj, A_log, A_b_log, out_proj) and
+                      head; forward and feature latency per batch size (p50 / p95 / p99)
+  feature projection  NullSpaceProjector per rank budget: update time, kept rank, orthogonality
+  param null space    ParamNullSpace: collection and SVD time, null dimensions from the knee,
+                      covariance + projector memory, update norm kept per eta
+  lowrank stats       LowRankStats per rank: bytes, covariance error, sampling time
+  drift map           fit_drift_map per ridge: solve time, conditioning, residual, trace ratio
+  sleep head copy     head copy + one retraining step per head size
+
+--quick needs no dataset, checkpoint or GPU. Its backbone is TinyDefocus, which has no
+IntermReaders, so ParamNullSpace runs on a two-block, 32-d Vim-small instead. Without --quick
+both are one randomly initialised Vim-small at 224 px, which is slow on CPU. Synthetic features
+are 384-d (Vim-small's width) in both modes.
+
+    python scripts/profile_projection_and_sleep.py --quick --out-md profile.md --out-json profile.json
+"""
 from __future__ import annotations
 
 import argparse
+import datetime
 import json
 import math
 import platform
@@ -12,12 +33,25 @@ from pathlib import Path
 from typing import Callable
 
 import torch
+from torch import Tensor, nn
+from torch.utils.data import DataLoader, TensorDataset
 
 from hippocortex.cl.null_space_projector import NullSpaceProjector
-from hippocortex.cl.param_null_space import adaptive_threshold
+from hippocortex.cl.param_null_space import ParamNullSpace, adaptive_threshold, batch_cov
 from hippocortex.cl.sleep import LowRankStats, fit_drift_map
-from hippocortex.models.backbone import MambaBackbone
+from hippocortex.models.backbone import MambaBackbone, _build_vim_small
 from hippocortex.models.fake_defocus import TinyDefocus
+
+PARAM_GROUPS = ("x_proj", "A_log", "A_b_log", "out_proj", "head")  # first match wins; rest: "other"
+TINY_DEFOCUS = dict(embed_dim=32, depth=2, d_inner=64, d_state=4, patch_size=16)
+TINY_VIM = dict(embed_dim=32, depth=2)  # d_inner = 2 * embed_dim, as in Vim-small
+VIM_SMALL = dict(depth=24, d_inner=768, directions=2)  # embed_dim 384, expand 2, two scan directions
+VIM_SMALL_TOKENS = 197  # 14 x 14 patches + cls token at 224 px
+FEATURE_DIM = 384  # synthetic features: Vim-small's pre-logits width
+LOWRANK_RANKS = (4, 8, 16, 32, 64)
+
+
+# ── arguments ──────────────────────────────────────────────────────────────────
 
 
 def _csv(value: str, cast: Callable[[str], object], name: str) -> list:
@@ -86,6 +120,9 @@ def _device(value: str) -> torch.device:
     return device
 
 
+# ── timing and helpers ─────────────────────────────────────────────────────────
+
+
 def _sync(device: torch.device) -> None:
     """Wait for queued kernels, so a timer measures the work and not only its launch."""
     if device.type == "cuda":
@@ -114,201 +151,369 @@ def _latency(fn: Callable[[], object], warmup: int, repeats: int, device: torch.
         _sync(device)
         vals.append((time.perf_counter() - start) * 1000)
     return {"p50_ms": _percentile(vals, .50), "p95_ms": _percentile(vals, .95),
-            "p99_ms": _percentile(vals, .99), "mean_ms": statistics.fmean(vals)}
+            "p99_ms": _percentile(vals, .99), "mean_ms": statistics.fmean(vals), "repeats": repeats}
 
 
-def _memory_bytes(classes: int, dim: int, rank: int) -> int:
-    # LowRankStats stores mean(d), U(d*r), eigenvalues(r), residual(d), float32.
-    return classes * (2 * dim + dim * rank + rank) * 4
-
-
-def _markdown(report: dict) -> str:
-    rows = ["# Projection and sleep profiling", "", f"Device: `{report['metadata']['device']}`; "
-            f"PyTorch: `{report['metadata']['torch']}`", "",
-            f"## Forward and feature latency ({report['backbone']['variant']})", "",
-            "| Batch | forward p50 (ms) | forward p95 (ms) | forward p99 (ms) | features p50 (ms) | "
-            "features p95 (ms) | features p99 (ms) |", "|---:|---:|---:|---:|---:|---:|---:|"]
-    for row in report["backbone"]["latency"]:
-        fwd, feat = row["forward"], row["features"]
-        rows.append(f"| {row['batch_size']} | {fwd['p50_ms']:.3f} | {fwd['p95_ms']:.3f} | {fwd['p99_ms']:.3f} | "
-                    f"{feat['p50_ms']:.3f} | {feat['p95_ms']:.3f} | {feat['p99_ms']:.3f} |")
-    rows += ["", "## Rank and replay diagnostics", "", "| Component | Setting | Result |", "|---|---:|---:|"]
-    for row in report["feature_projection"]:
-        rows.append(f"| NullSpaceProjector | rank budget {row['rank_budget']} | rank {row['rank']}, "
-                    f"SVD {row['svd_ms']:.3f} ms, orthogonality error {row['orthogonality_error']:.2e} |")
-    for row in report["lowrank_stats"]:
-        rows.append(f"| LowRankStats | rank {row['rank']} | {row['memory_bytes']} bytes, "
-                    f"reconstruction error {row['relative_covariance_error']:.3f}, sampling {row['sample_ms']:.3f} ms |")
-    pns = report["param_null_space"]
-    rows += [f"| ParamNullSpace synthetic covariance | knee null ratio | {pns['adaptive_threshold_null_ratio']:.3f} "
-             f"({pns['adaptive_threshold_null_dims']} dims) |",
-             f"| ParamNullSpace synthetic covariance | covariance / SVD | {pns['synthetic_covariance_ms']:.3f} / "
-             f"{pns['synthetic_covariance_svd_ms']:.3f} ms |"]
-    for row in pns["projection_strength"]:
-        rows.append(f"| ParamNullSpace | eta {row['eta']:.2f} | update norm retained {row['retained_update_norm']:.4f} |")
-    for row in report["drift_map"]:
-        rows.append(f"| fit_drift_map | ridge {row['ridge']:.2f} | {row['solve_ms']:.3f} ms, "
-                    f"condition {row['condition_number']:.2f}, RMSE {row['affine_recovery_rmse']:.3e}, "
-                    f"trace ratio {row['trace_width_ratio']:.3f} |")
-    for row in report["sleep_head_copy"]:
-        rows.append(f"| Sleep head copy + retrain | {row['class_count']} classes | "
-                    f"p50 {row['copy_and_retrain_step']['p50_ms']:.3f} ms, "
-                    f"p95 {row['copy_and_retrain_step']['p95_ms']:.3f} ms |")
-    rows += ["", "## Parameter counts", "", "| Group | Total | Trainable |", "|---|---:|---:|"]
-    for group, counts in report["backbone"]["parameters"]["by_group"].items():
-        rows.append(f"| {group} | {counts['total']} | {counts['trainable']} |")
-    rows.append(f"| **All parameters** | **{report['backbone']['parameters']['total']}** | "
-                f"**{report['backbone']['parameters']['trainable']}** |")
-    rows += ["", "The TinyDefocus quick run has no IntermReader modules. Per-parameter results below use "
-             "synthetic covariances and the repository's `adaptive_threshold` rule; full-model reader "
-             "collection requires a real Vim-small/De-focus checkpoint.", ""]
-    return "\n".join(rows)
-
-
-def profile(args: argparse.Namespace) -> dict:
-    torch.manual_seed(args.seed)
-    device = args.device
-    image_size = 32 if args.quick else 224
-    if args.quick:
-        model = TinyDefocus(embed_dim=32, depth=1, d_inner=48, d_state=4, patch_size=16,
-                            num_classes=max(args.class_counts)).to(device)
-        backbone = MambaBackbone(model=model, image_size=32, head_mode="shared",
-                                 n_classes_total=max(args.class_counts)).to(device)
-    else:
-        backbone = MambaBackbone(checkpoint_path=None, image_size=image_size, head_mode="shared",
-                                 n_classes_total=max(args.class_counts)).to(device)
-    backbone.set_task_head(max(args.class_counts))
-    feature_dim = backbone.feature_dim
-
-    warmup, repeats = (1, 3) if args.quick else (5, 30)
-    breakdown = {"total": 0, "trainable": 0, "by_group": {"x_proj": {"total": 0, "trainable": 0},
-                 "A_log": {"total": 0, "trainable": 0}, "A_b_log": {"total": 0, "trainable": 0},
-                 "out_proj": {"total": 0, "trainable": 0}, "head": {"total": 0, "trainable": 0}}}
-    for name, p in backbone.named_parameters():
-        group = next((key for key in breakdown["by_group"] if key in name), None)
-        breakdown["total"] += p.numel()
-        breakdown["trainable"] += p.numel() if p.requires_grad else 0
-        if group is not None:
-            breakdown["by_group"][group]["total"] += p.numel()
-            breakdown["by_group"][group]["trainable"] += p.numel() if p.requires_grad else 0
-    latency = []
-    backbone.eval()
-    for batch in args.batch_sizes:
-        images = torch.randn(batch, 3, image_size, image_size, device=device)
-        with torch.no_grad():
-            latency.append({"batch_size": batch,
-                "forward": _latency(lambda: backbone(images), warmup, repeats, device),
-                "features": _latency(lambda: backbone.extract_hidden(images), warmup, repeats, device)})
-
-    feature_projection = []
-    hidden = torch.randn(max(256, feature_dim * 2), feature_dim, device=device)
-    for budget in args.ranks:
-        projector = NullSpaceProjector(rank_budget=budget)
-        start = time.perf_counter(); projector.update(hidden)
-        svd_ms = (time.perf_counter() - start) * 1000
-        u = projector._U
-        err = float(torch.linalg.norm(u.T @ u - torch.eye(u.shape[1], device=device)).item()) if u is not None else 0.0
-        feature_projection.append({"rank_budget": budget, "rank": projector.current_rank,
-                                   "svd_ms": svd_ms, "orthogonality_error": err})
-
-    # Use the same synthetic positive spectrum shape for knee, SVD, and eta diagnostics.
-    d = max(32, feature_dim)
-    cov_samples = torch.randn(max(128, d * 4), d, device=device)
+def _once(fn: Callable[[], object], device: torch.device) -> float:
+    """Milliseconds of one call, for steps that change state or are too slow to repeat."""
+    _sync(device)
     start = time.perf_counter()
-    cov = cov_samples.T @ cov_samples / len(cov_samples)
-    covariance_ms = (time.perf_counter() - start) * 1000
-    start = time.perf_counter(); _, svals, vt = torch.linalg.svd(cov, full_matrices=True)
-    svd_ms = (time.perf_counter() - start) * 1000
-    knee = adaptive_threshold(svals)
-    basis = vt[knee]
-    null = basis.T @ basis
-    null = null / torch.linalg.norm(null).clamp_min(1e-12)
-    update = torch.randn(d, d, device=device)
-    eta_sweep = []
-    for eta in args.etas:
-        pmat = eta * null + (1 - eta) * torch.eye(d, device=device)
-        eta_sweep.append({"eta": eta, "retained_update_norm": float((update @ pmat).norm() / update.norm())})
+    fn()
+    _sync(device)
+    return (time.perf_counter() - start) * 1000
 
-    class_dim = feature_dim
-    lowrank = []
-    for rank in (4, 8, 16, 32, 64):
-        rank = min(rank, class_dim)
+
+def _features(n: int, d: int, decay: float, gen: torch.Generator) -> Tensor:
+    """n samples in d dims; the k-th principal direction has standard deviation exp(-k / decay)."""
+    basis, _ = torch.linalg.qr(torch.randn(d, d, generator=gen))
+    scale = torch.exp(-torch.arange(d, dtype=torch.float32) / decay)
+    return (torch.randn(n, d, generator=gen) * scale) @ basis.T
+
+
+# ── backbone ───────────────────────────────────────────────────────────────────
+
+
+def build_backbones(args: argparse.Namespace) -> tuple[dict[str, MambaBackbone], str, str]:
+    """The backbones by name, the one timed for latency and the one ParamNullSpace runs on."""
+    n_classes = max(args.class_counts)
+    torch.manual_seed(args.seed)
+    if args.quick:
+        latency_name, reader_name = "TinyDefocus", "Vim-small (2 blocks, 32-d)"
+        backbones = {
+            latency_name: MambaBackbone(model=TinyDefocus(**TINY_DEFOCUS, num_classes=n_classes),
+                                        image_size=32, head_mode="shared", n_classes_total=n_classes),
+            reader_name: MambaBackbone(model=_build_vim_small(None, num_classes=n_classes, img_size=32, **TINY_VIM),
+                                       image_size=32, head_mode="shared", n_classes_total=n_classes),
+        }
+    else:
+        latency_name = reader_name = "Vim-small"
+        backbones = {latency_name: MambaBackbone(checkpoint_path=None, image_size=224, head_mode="shared",
+                                                 n_classes_total=n_classes)}
+    for backbone in backbones.values():
+        backbone.set_task_head(n_classes)
+        backbone.to(args.device).eval()
+    return backbones, latency_name, reader_name
+
+
+def _parameter_breakdown(module: nn.Module) -> dict:
+    groups = {g: {"total": 0, "trainable": 0} for g in (*PARAM_GROUPS, "other")}
+    for name, p in module.named_parameters():
+        group = groups[next((g for g in PARAM_GROUPS if g in name), "other")]
+        group["total"] += p.numel()
+        group["trainable"] += p.numel() if p.requires_grad else 0
+    return {"total": sum(g["total"] for g in groups.values()),
+            "trainable": sum(g["trainable"] for g in groups.values()), "by_group": groups}
+
+
+def profile_backbone(backbones: dict[str, MambaBackbone], latency_name: str, batch_sizes: list[int],
+                     device: torch.device, warmup: int, repeats: int) -> dict:
+    backbone = backbones[latency_name]
+    size = backbone.image_size
+    latency = []
+    with torch.inference_mode():
+        for batch in batch_sizes:
+            images = torch.randn(batch, 3, size, size, device=device)
+            latency.append({"batch_size": batch,
+                            "forward": _latency(lambda: backbone(images), warmup, repeats, device),
+                            "features": _latency(lambda: backbone.extract_hidden(images), warmup, repeats, device)})
+    return {"latency_model": latency_name, "image_size": size, "latency": latency,
+            "models": {name: {"feature_dim": b.feature_dim, "parameters": _parameter_breakdown(b)}
+                       for name, b in backbones.items()}}
+
+
+# ── feature-level projection ───────────────────────────────────────────────────
+
+
+def profile_feature_projection(budgets: list[int], seed: int, device: torch.device, warmup: int,
+                               repeats: int) -> dict:
+    """NullSpaceProjector.update on features whose 99% energy rank (its own rule) is ~160."""
+    gen = torch.Generator().manual_seed(seed)
+    hidden = _features(2 * FEATURE_DIM, FEATURE_DIM, 70.0, gen).to(device)
+    energy = torch.linalg.svdvals(hidden).square()
+    energy_rank = int((energy.cumsum(0) / energy.sum() < 0.99).sum()) + 1
+    grads = torch.randn(64, FEATURE_DIM, generator=gen).to(device)
+    rows = []
+    for budget in budgets:
+        timing = _latency(lambda: NullSpaceProjector(rank_budget=budget).update(hidden), warmup, repeats, device)
+        projector = NullSpaceProjector(rank_budget=budget)
+        projector.update(hidden)
+        u = projector._U
+        eye = torch.eye(u.shape[1], device=device, dtype=u.dtype)
+        rows.append({"rank_budget": budget, "rank": projector.current_rank, "update": timing,
+                     "energy_kept": float((hidden @ u).square().sum() / hidden.square().sum()),
+                     "orthogonality_error": float(torch.linalg.norm(u.T @ u - eye)),
+                     "protected_residual": float((projector.project(grads) @ u).norm() / grads.norm())})
+    return {"feature_dim": FEATURE_DIM, "samples": len(hidden), "energy_rank_99": energy_rank, "budgets": rows}
+
+
+# ── per-parameter projection ───────────────────────────────────────────────────
+
+
+def _null_space_bytes(depth: int, d_inner: int, directions: int) -> dict[str, int]:
+    """
+    ParamNullSpace storage in float32: one d_inner x d_inner covariance and one projector per
+    IntermReader. A block has step, B, C and A readers per scan direction and one out_proj reader.
+    """
+    matrices = depth * (4 * directions + 1)
+    covariance = matrices * d_inner ** 2 * 4
+    return {"matrices": matrices, "covariance_bytes": covariance, "total_bytes": 2 * covariance}
+
+
+def _planted_knee(dim: int, rank: int, gen: torch.Generator) -> dict:
+    """adaptive_threshold on the covariance of a rank-`rank` signal over a small isotropic floor."""
+    x = (torch.randn(4 * dim, rank, generator=gen) @ (3 * torch.randn(rank, dim, generator=gen))
+         + 0.1 * torch.randn(4 * dim, dim, generator=gen))
+    null = int(adaptive_threshold(torch.linalg.svdvals(x.T @ x / len(x))).sum())
+    return {"dim": dim, "smoothed": dim >= 128, "planted_rank": rank, "null_dims": null,
+            "expected_null_dims": dim - rank}
+
+
+def profile_param_null_space(backbone: MambaBackbone, name: str, config: dict, etas: list[float], seed: int,
+                             device: torch.device, warmup: int, repeats: int) -> dict:
+    gen = torch.Generator().manual_seed(seed)
+    ns = ParamNullSpace(backbone.model, eta=etas[0])
+    size = backbone.image_size
+    images = torch.randn(16, 3, size, size, generator=gen)
+    loader = DataLoader(TensorDataset(images, torch.zeros(len(images), dtype=torch.long)), batch_size=8)
+    with torch.no_grad():
+        backbone.extract_hidden(images[:8].to(device))  # first-call setup, outside the timed collect()
+    collect_ms = _once(lambda: ns.collect(backbone, loader), device)  # adds to the covariances: once
+    # update() recomputes from the covariances, so it repeats; the warmup pays scipy's lazy import
+    update = _latency(ns.update, 1, 3, device)
+
+    ratios: dict[str, list[float]] = {}
+    for pname, rname in ns.readers.values():
+        ratios.setdefault(rname, []).append(ns.null_dims[pname] / ns.proj[pname].shape[0])
+
+    # one Vim-small reader: its covariance of a 224 px batch, and the SVD update() runs per matrix
+    reader_input = torch.randn(8, VIM_SMALL_TOKENS, VIM_SMALL["d_inner"], generator=gen).to(device)
+    cov_timing = _latency(lambda: batch_cov("interm_reader_step", reader_input), warmup, repeats, device)
+    cov = batch_cov("interm_reader_step", reader_input)
+    svd_timing = _latency(lambda: torch.linalg.svd(cov, full_matrices=True), warmup, repeats, device)
+    vim_small = _null_space_bytes(**VIM_SMALL)
+
+    measured_cov = sum(t.numel() * t.element_size() for t in ns.cov.values())
+    measured = measured_cov + sum(t.numel() * t.element_size() for t in ns.proj.values())
+    memory = {
+        "Vim-small": vim_small,
+        "TinyDefocus (no IntermReaders; if it had them)": _null_space_bytes(
+            TINY_DEFOCUS["depth"], TINY_DEFOCUS["d_inner"], 1),
+        f"{name}, analytic": _null_space_bytes(**config),
+        f"{name}, measured": {"matrices": len(ns.cov), "covariance_bytes": measured_cov, "total_bytes": measured},
+    }
+
+    # Gaussian updates u: E||u P||^2 = m (k a^2 + (n - k) b^2) with P = eta N / sqrt(k) + (1 - eta) I,
+    # a = 1 - eta + eta / sqrt(k) on the k null directions, b = 1 - eta on the other n - k
+    updates = {n: torch.randn(p.shape, generator=gen).to(device)
+               for n, p in backbone.model.named_parameters() if n in ns.side}
+    actual_sq = sum(float(u.square().sum()) for u in updates.values())
+    expected_sq = sum(u.numel() for u in updates.values())
+    strength = []
+    for eta in etas:
+        ns.eta = eta
+        ns.update()
+        kept_sq = sum(float(ns.project(n, u).square().sum()) for n, u in updates.items())
+        predicted_sq = null_sq = 0.0
+        for n, u in updates.items():
+            width, k = ns.proj[n].shape[0], ns.null_dims[n]
+            other = u.numel() // width
+            a, b = 1 - eta + eta / math.sqrt(k), 1 - eta
+            null_sq += other * k * a * a
+            predicted_sq += other * (k * a * a + (width - k) * b * b)
+        strength.append({"eta": eta, "retained_update_norm": math.sqrt(kept_sq / actual_sq),
+                         "predicted_retained_update_norm": math.sqrt(predicted_sq / expected_sq),
+                         "null_space_share": null_sq / predicted_sq})
+
+    return {"model": name, "readers": len(ns.readers), "images": len(images), "collect_ms": collect_ms,
+            "update": update,
+            "null_ratio_by_reader": {r: statistics.fmean(v) for r, v in sorted(ratios.items())},
+            "knee_checks": [_planted_knee(VIM_SMALL["d_inner"], 96, gen), _planted_knee(64, 8, gen)],
+            "vim_small_reader": {"dim": VIM_SMALL["d_inner"], "batch_cov": cov_timing, "svd": svd_timing,
+                                 "matrices": vim_small["matrices"],
+                                 "update_estimate_s": vim_small["matrices"] * svd_timing["p50_ms"] / 1000},
+            "memory": memory, "projection_strength": strength}
+
+
+# ── sleep: PPCA traces, drift map, head retraining ─────────────────────────────
+
+
+def profile_lowrank_stats(feature_dim: int, seed: int, device: torch.device, repeats: int) -> list[dict]:
+    rows = []
+    for rank in LOWRANK_RANKS:
+        rank = min(rank, feature_dim)
         stats = LowRankStats(rank)
-        samples = torch.randn(max(64, class_dim * 2), class_dim, device=device)
-        start = time.perf_counter(); stats.update(0, samples)
+        samples = torch.randn(max(64, feature_dim * 2), feature_dim, device=device)
+        start = time.perf_counter()
+        stats.update(0, samples)
         covariance_ms = (time.perf_counter() - start) * 1000
-        reconstructed = stats.covariance(0)
         target = torch.cov(samples.T)
-        error = float((reconstructed - target).norm() / target.norm())
-        gen = torch.Generator().manual_seed(args.seed)
-        sample_ms = _latency(lambda: stats.sample(0, 32, gen), 1, repeats, device)["p50_ms"]
-        lowrank.append({"rank": rank, "memory_bytes": stats.memory_bytes(),
-                        "relative_covariance_error": error, "covariance_ms": covariance_ms,
-                        "sample_ms": sample_ms})
+        gen = torch.Generator().manual_seed(seed)
+        rows.append({"rank": rank, "memory_bytes": stats.memory_bytes(),
+                     "relative_covariance_error": float((stats.covariance(0) - target).norm() / target.norm()),
+                     "covariance_ms": covariance_ms,
+                     "sample_ms": _latency(lambda: stats.sample(0, 32, gen), 1, repeats, device)["p50_ms"]})
+    return rows
 
-    ridge_rows = []
+
+def profile_drift_map(ridges: list[float], feature_dim: int, device: torch.device) -> list[dict]:
+    d = max(32, feature_dim)
     old = torch.randn(max(64, d * 2), d, device=device)
     true_a = torch.eye(d, device=device) * .9 + torch.randn(d, d, device=device) * (.01 / d)
     true_b = torch.randn(d, device=device) * .1
     new = old @ true_a + true_b
     sigma = torch.cov(new.T)
-    for ridge in args.ridges:
-        start = time.perf_counter(); a, b = fit_drift_map(old, new, ridge)
+    centred = old.double() - old.double().mean(0)
+    gram = centred.T @ centred
+    eye = torch.eye(d, device=device, dtype=torch.double)
+    rows = []
+    for ridge in ridges:
+        start = time.perf_counter()
+        a, b = fit_drift_map(old, new, ridge)
         solve_ms = (time.perf_counter() - start) * 1000
         residual = new.double() - (old.double() @ a.double() + b.double())
-        gram = (old.double() - old.double().mean(0)).T @ (old.double() - old.double().mean(0))
-        condition = float(torch.linalg.cond(gram + ridge * gram.diagonal().sum() / d * torch.eye(d, device=device, dtype=torch.double)))
-        trace_ratio = float(torch.trace(a.T @ sigma @ a) / torch.trace(sigma))
-        ridge_rows.append({"ridge": ridge, "solve_ms": solve_ms, "condition_number": condition,
-                           "affine_recovery_rmse": float(residual.square().mean().sqrt()),
-                           "trace_width_ratio": trace_ratio})
+        rows.append({"ridge": ridge, "solve_ms": solve_ms,
+                     "condition_number": float(torch.linalg.cond(gram + ridge * gram.diagonal().sum() / d * eye)),
+                     "affine_recovery_rmse": float(residual.square().mean().sqrt()),
+                     "trace_width_ratio": float(torch.trace(a.T @ sigma @ a) / torch.trace(sigma))})
+    return rows
 
-    sleep_scaling = []
-    for nclass in args.class_counts:
-        head = torch.nn.Linear(feature_dim, nclass).to(device)
-        new_head = torch.nn.Linear(feature_dim, nclass).to(device)
+
+def profile_sleep_scaling(class_counts: list[int], feature_dim: int, device: torch.device, warmup: int,
+                          repeats: int) -> list[dict]:
+    rows = []
+    for nclass in class_counts:
+        head = nn.Linear(feature_dim, nclass).to(device)
+        new_head = nn.Linear(feature_dim, nclass).to(device)
         optimizer = torch.optim.SGD(new_head.parameters(), lr=0.01)
         replay_feats = torch.randn(32, feature_dim, device=device)
         replay_labels = torch.randint(nclass, (32,), device=device)
+
         def copy_head() -> None:
             with torch.no_grad():
                 new_head.weight.copy_(head.weight)
                 new_head.bias.copy_(head.bias)
             optimizer.zero_grad(set_to_none=True)
-            loss = torch.nn.functional.cross_entropy(new_head(replay_feats), replay_labels)
-            loss.backward()
+            nn.functional.cross_entropy(new_head(replay_feats), replay_labels).backward()
             optimizer.step()
-        timing = _latency(copy_head, warmup, repeats, device)
-        sleep_scaling.append({"class_count": nclass, "copy_and_retrain_step": timing})
 
-    param_memory = {"vim_small_384_rank16_100_classes_bytes": _memory_bytes(100, 384, 16),
-                    "tiny_defocus_rank16_100_classes_bytes": _memory_bytes(100, feature_dim, 16)}
-    return {"metadata": {"torch": torch.__version__, "cuda": torch.version.cuda, "python": platform.python_version(),
-            "platform": platform.platform(), "device": str(device),
-            "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
-            "threads": torch.get_num_threads(), "mode": "quick" if args.quick else "full", "seed": args.seed},
-        "backbone": {"variant": "TinyDefocus" if args.quick else "Vim-small", "feature_dim": feature_dim, "parameters": breakdown, "latency": latency},
-        "feature_projection": feature_projection,
-        "param_null_space": {"synthetic_covariance_ms": covariance_ms, "synthetic_covariance_svd_ms": svd_ms,
-            "adaptive_threshold_null_ratio": float(knee.float().mean()),
-            "adaptive_threshold_null_dims": int(knee.sum()), "covariance_shape": list(cov.shape),
-            "projection_strength": eta_sweep, "memory_estimates": param_memory,
-            "limitation": "TinyDefocus has no IntermReader modules; full ParamNullSpace.collect requires the checkpointed Stage 1 backbone."},
-        "lowrank_stats": lowrank, "drift_map": ridge_rows, "sleep_head_copy": sleep_scaling}
+        rows.append({"class_count": nclass, "copy_and_retrain_step": _latency(copy_head, warmup, repeats, device)})
+    return rows
+
+
+# ── report ─────────────────────────────────────────────────────────────────────
+
+
+def _table(header: list[str], rows: list[list[object]]) -> list[str]:
+    lines = ["| " + " | ".join(header) + " |", "|---|" + "---:|" * (len(header) - 1)]
+    return lines + ["| " + " | ".join(str(c) for c in row) + " |" for row in rows] + [""]
+
+
+def _ms(timing: dict, key: str = "p50_ms") -> str:
+    return f"{timing[key]:.3f}"
+
+
+def _markdown(report: dict) -> str:
+    meta, bb, fp, pns = report["metadata"], report["backbone"], report["feature_projection"], report["param_null_space"]
+    out = ["# Projection and sleep profiling", "",
+           f"`{meta['mode']}` mode on `{meta['device']}` ({meta['device_name']}, {meta['threads']} threads), "
+           f"PyTorch {meta['torch']}, seed {meta['seed']}. Times in ms; synthetic features are "
+           f"{meta['synthetic_feature_dim']}-d.", "", "## Backbone", ""]
+    out += _table(["Model", "Group", "Total", "Trainable"],
+                  [[name, group, f"{c['total']:,}", f"{c['trainable']:,}"]
+                   for name, m in bb["models"].items()
+                   for group, c in [*m["parameters"]["by_group"].items(), ("**all**", m["parameters"])]])
+    out += [f"Latency of `{bb['latency_model']}` at {bb['image_size']} px:", ""]
+    out += _table(["Batch", "forward p50", "forward p95", "forward p99", "features p50", "features p95",
+                   "features p99"],
+                  [[r["batch_size"], *(_ms(r[k], p) for k in ("forward", "features")
+                                       for p in ("p50_ms", "p95_ms", "p99_ms"))] for r in bb["latency"]])
+
+    out += ["## Feature-level projection (NullSpaceProjector)", "",
+            f"{fp['samples']} samples of {fp['feature_dim']}-d features; the 99% energy rule asks for "
+            f"{fp['energy_rank_99']} directions before the rank budget clips them.", ""]
+    out += _table(["Rank budget", "Kept rank", "Energy kept", "update p50", "update p95", "Orthogonality error",
+                   "Protected residual"],
+                  [[r["rank_budget"], r["rank"], f"{r['energy_kept']:.4f}", _ms(r["update"]),
+                    _ms(r["update"], "p95_ms"), f"{r['orthogonality_error']:.2e}", f"{r['protected_residual']:.2e}"]
+                   for r in fp["budgets"]])
+
+    vim = pns["vim_small_reader"]
+    out += ["## Per-parameter projection (ParamNullSpace)", "",
+            f"`{pns['model']}`, random weights: {pns['readers']} readers; collect() over {pns['images']} images "
+            f"{pns['collect_ms']:.1f} ms, update() (SVD + projectors) {_ms(pns['update'])} ms. One "
+            f"{vim['dim']}-d Vim-small reader: batch_cov {_ms(vim['batch_cov'])} ms, SVD {_ms(vim['svd'])} ms, "
+            f"so update() on all {vim['matrices']} Vim-small matrices takes about {vim['update_estimate_s']:.1f} s.",
+            "", "Null directions per reader (knee of each covariance spectrum):", ""]
+    out += _table(["Reader", "Null ratio"], [[r, f"{v:.3f}"] for r, v in pns["null_ratio_by_reader"].items()])
+    out += ["adaptive_threshold on planted spectra:", ""]
+    out += _table(["Dim", "Path", "Planted rank", "Null dims", "Expected"],
+                  [[k["dim"], "smoothed" if k["smoothed"] else "raw", k["planted_rank"], k["null_dims"],
+                    k["expected_null_dims"]] for k in pns["knee_checks"]])
+    out += ["Memory, float32 covariances and projectors:", ""]
+    out += _table(["Model", "Matrices", "Covariances (bytes)", "Total (bytes)"],
+                  [[m, v["matrices"], f"{v['covariance_bytes']:,}", f"{v['total_bytes']:,}"]
+                   for m, v in pns["memory"].items()])
+    out += ["Projection strength, Gaussian update of every projected parameter "
+            "(predicted from ||N||_F = sqrt(k)):", ""]
+    out += _table(["eta", "Update norm kept", "Predicted", "Null-space share"],
+                  [[f"{r['eta']:.2f}", f"{r['retained_update_norm']:.4f}", f"{r['predicted_retained_update_norm']:.4f}",
+                    f"{r['null_space_share']:.4f}"] for r in pns["projection_strength"]])
+
+    out += ["## Sleep-side diagnostics", ""]
+    out += _table(["LowRankStats rank", "Bytes", "Covariance error", "Sampling p50"],
+                  [[r["rank"], f"{r['memory_bytes']:,}", f"{r['relative_covariance_error']:.3f}", f"{r['sample_ms']:.3f}"]
+                   for r in report["lowrank_stats"]])
+    out += _table(["fit_drift_map ridge", "Solve", "Condition", "RMSE", "Trace ratio"],
+                  [[f"{r['ridge']:g}", f"{r['solve_ms']:.3f}", f"{r['condition_number']:.2f}",
+                    f"{r['affine_recovery_rmse']:.3e}", f"{r['trace_width_ratio']:.3f}"] for r in report["drift_map"]])
+    out += _table(["Head classes", "copy + retrain p50", "copy + retrain p95"],
+                  [[r["class_count"], _ms(r["copy_and_retrain_step"]), _ms(r["copy_and_retrain_step"], "p95_ms")]
+                   for r in report["sleep_head_copy"]])
+    return "\n".join(out)
+
+
+def profile(args: argparse.Namespace) -> dict:
+    device = args.device
+    warmup, repeats = (2, 10) if args.quick else (5, 30)
+    backbones, latency_name, reader_name = build_backbones(args)
+    feature_dim = backbones[latency_name].feature_dim
+    reader_config = (dict(depth=TINY_VIM["depth"], d_inner=2 * TINY_VIM["embed_dim"], directions=2)
+                     if args.quick else VIM_SMALL)
+    return {
+        "metadata": {"created_utc": datetime.datetime.now(datetime.timezone.utc).isoformat(timespec="seconds"),
+                     "mode": "quick" if args.quick else "full", "seed": args.seed, "torch": torch.__version__,
+                     "cuda": torch.version.cuda, "python": platform.python_version(),
+                     "platform": platform.platform(), "device": str(device),
+                     "device_name": torch.cuda.get_device_name(device) if device.type == "cuda"
+                     else platform.processor() or platform.machine(),
+                     "threads": torch.get_num_threads(), "warmup": warmup, "repeats": repeats,
+                     "synthetic_feature_dim": FEATURE_DIM},
+        "backbone": profile_backbone(backbones, latency_name, args.batch_sizes, device, warmup, repeats),
+        "feature_projection": profile_feature_projection(args.ranks, args.seed, device, warmup, repeats),
+        "param_null_space": profile_param_null_space(backbones[reader_name], reader_name, reader_config, args.etas,
+                                                     args.seed, device, warmup, repeats),
+        "lowrank_stats": profile_lowrank_stats(feature_dim, args.seed, device, repeats),
+        "drift_map": profile_drift_map(args.ridges, feature_dim, device),
+        "sleep_head_copy": profile_sleep_scaling(args.class_counts, feature_dim, device, warmup, repeats),
+    }
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--quick", action="store_true", help="use TinyDefocus, no checkpoint or dataset")
-    parser.add_argument("--device", type=_device, default=torch.device("cpu"))
+    parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
+    parser.add_argument("--quick", action="store_true",
+                        help="TinyDefocus and a two-block Vim-small at 32 px: CPU, no checkpoint or dataset")
+    parser.add_argument("--device", type=_device, default=torch.device("cpu"), help="cpu, cuda[:i] or mps")
     parser.add_argument("--seed", type=_seed, default=17)
-    parser.add_argument("--batch-sizes", type=_positive_ints, default=[1, 4])
-    parser.add_argument("--ranks", type=_positive_ints, default=[32, 64, 128, 200])
-    parser.add_argument("--etas", type=_etas, default=[.50, .65, .80, .90, .95, .99])
-    parser.add_argument("--ridges", type=_ridges, default=[.01, .05, .1, .5, 1.0])
-    parser.add_argument("--class-counts", type=_positive_ints, default=[10, 50, 100, 200, 250])
-    parser.add_argument("--out-md", type=Path)
-    parser.add_argument("--out-json", type=Path)
+    parser.add_argument("--batch-sizes", type=_positive_ints, default=[1, 4], help="latency batch sizes")
+    parser.add_argument("--ranks", type=_positive_ints, default=[32, 64, 128, 200],
+                        help="NullSpaceProjector rank budgets")
+    parser.add_argument("--etas", type=_etas, default=[.50, .65, .80, .90, .95, .99],
+                        help="ParamNullSpace projection strengths, in [0, 1]")
+    parser.add_argument("--ridges", type=_ridges, default=[.01, .05, .1, .5, 1.0], help="fit_drift_map ridges")
+    parser.add_argument("--class-counts", type=_positive_ints, default=[10, 50, 100, 200, 250],
+                        help="seen classes for the sleep benchmark; the largest sizes the shared head")
+    parser.add_argument("--out-md", type=Path, help="write the Markdown summary here")
+    parser.add_argument("--out-json", type=Path, help="write the full JSON report here")
     args = parser.parse_args()
     if args.out_md and args.out_json and args.out_md.resolve() == args.out_json.resolve():
         parser.error("--out-md and --out-json must be different files")
@@ -316,7 +521,8 @@ def main() -> None:
     md = _markdown(report)
     print(md)
     if args.out_md:
-        args.out_md.parent.mkdir(parents=True, exist_ok=True); args.out_md.write_text(md + "\n", encoding="utf-8")
+        args.out_md.parent.mkdir(parents=True, exist_ok=True)
+        args.out_md.write_text(md + "\n", encoding="utf-8")
     if args.out_json:
         args.out_json.parent.mkdir(parents=True, exist_ok=True)
         args.out_json.write_text(json.dumps(report, indent=2) + "\n", encoding="utf-8")
