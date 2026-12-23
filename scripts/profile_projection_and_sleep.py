@@ -116,11 +116,9 @@ def _device(value: str) -> torch.device:
             raise argparse.ArgumentTypeError("CUDA was requested but is not available")
         if device.index is not None and device.index >= torch.cuda.device_count():
             raise argparse.ArgumentTypeError(f"{value} does not exist ({torch.cuda.device_count()} GPUs)")
-    elif device.type == "mps":
-        if not torch.backends.mps.is_available():
-            raise argparse.ArgumentTypeError("MPS was requested but is not available")
     elif device.type != "cpu":
-        raise argparse.ArgumentTypeError(f"unsupported device {value!r}; use cpu, cuda or mps")
+        # MPS has no SVD / QR / eigh kernels, which every projection and trace section needs
+        raise argparse.ArgumentTypeError(f"unsupported device {value!r}; use cpu or cuda[:i]")
     return device
 
 
@@ -131,8 +129,6 @@ def _sync(device: torch.device) -> None:
     """Wait for queued kernels, so a timer measures the work and not only its launch."""
     if device.type == "cuda":
         torch.cuda.synchronize(device)
-    elif device.type == "mps":
-        torch.mps.synchronize()
 
 
 def _percentile(samples: list[float], q: float) -> float:
@@ -550,7 +546,7 @@ def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--quick", action="store_true",
                         help="TinyDefocus and a two-block Vim-small at 32 px: CPU, no checkpoint or dataset")
-    parser.add_argument("--device", type=_device, default=torch.device("cpu"), help="cpu, cuda[:i] or mps")
+    parser.add_argument("--device", type=_device, default=torch.device("cpu"), help="cpu or cuda[:i]")
     parser.add_argument("--seed", type=_seed, default=17)
     parser.add_argument("--batch-sizes", type=_positive_ints, default=[1, 4], help="latency batch sizes")
     parser.add_argument("--ranks", type=_positive_ints, default=[32, 64, 128, 200],
