@@ -44,6 +44,56 @@ def _floats(value: str) -> list[float]:
     return values
 
 
+def _etas(value: str) -> list[float]:
+    values = _floats(value)
+    if any(not 0.0 <= v <= 1.0 for v in values):
+        raise argparse.ArgumentTypeError("etas must lie in [0, 1]")
+    return values
+
+
+def _ridges(value: str) -> list[float]:
+    values = _floats(value)
+    if any(v <= 0 for v in values):
+        raise argparse.ArgumentTypeError("ridges must be positive")
+    return values
+
+
+def _seed(value: str) -> int:
+    try:
+        seed = int(value)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError("seed must be an integer") from exc
+    if seed < 0:
+        raise argparse.ArgumentTypeError("seed must be non-negative")
+    return seed
+
+
+def _device(value: str) -> torch.device:
+    try:
+        device = torch.device(value)
+    except RuntimeError as exc:
+        raise argparse.ArgumentTypeError(f"unknown device {value!r}") from exc
+    if device.type == "cuda":
+        if not torch.cuda.is_available():
+            raise argparse.ArgumentTypeError("CUDA was requested but is not available")
+        if device.index is not None and device.index >= torch.cuda.device_count():
+            raise argparse.ArgumentTypeError(f"{value} does not exist ({torch.cuda.device_count()} GPUs)")
+    elif device.type == "mps":
+        if not torch.backends.mps.is_available():
+            raise argparse.ArgumentTypeError("MPS was requested but is not available")
+    elif device.type != "cpu":
+        raise argparse.ArgumentTypeError(f"unsupported device {value!r}; use cpu, cuda or mps")
+    return device
+
+
+def _sync(device: torch.device) -> None:
+    """Wait for queued kernels, so a timer measures the work and not only its launch."""
+    if device.type == "cuda":
+        torch.cuda.synchronize(device)
+    elif device.type == "mps":
+        torch.mps.synchronize()
+
+
 def _percentile(samples: list[float], q: float) -> float:
     ordered = sorted(samples)
     pos = (len(ordered) - 1) * q
@@ -53,13 +103,15 @@ def _percentile(samples: list[float], q: float) -> float:
     return ordered[low] * (high - pos) + ordered[high] * (pos - low)
 
 
-def _latency(fn: Callable[[], object], warmup: int, repeats: int) -> dict[str, float]:
+def _latency(fn: Callable[[], object], warmup: int, repeats: int, device: torch.device) -> dict[str, float]:
     for _ in range(warmup):
         fn()
+    _sync(device)
     vals = []
     for _ in range(repeats):
         start = time.perf_counter()
         fn()
+        _sync(device)
         vals.append((time.perf_counter() - start) * 1000)
     return {"p50_ms": _percentile(vals, .50), "p95_ms": _percentile(vals, .95),
             "p99_ms": _percentile(vals, .99), "mean_ms": statistics.fmean(vals)}
@@ -73,11 +125,13 @@ def _memory_bytes(classes: int, dim: int, rank: int) -> int:
 def _markdown(report: dict) -> str:
     rows = ["# Projection and sleep profiling", "", f"Device: `{report['metadata']['device']}`; "
             f"PyTorch: `{report['metadata']['torch']}`", "",
-            "## Forward and feature latency", "", "| Batch | forward p50 (ms) | forward p95 (ms) | features p50 (ms) | features p95 (ms) |",
-            "|---:|---:|---:|---:|---:|"]
+            f"## Forward and feature latency ({report['backbone']['variant']})", "",
+            "| Batch | forward p50 (ms) | forward p95 (ms) | forward p99 (ms) | features p50 (ms) | "
+            "features p95 (ms) | features p99 (ms) |", "|---:|---:|---:|---:|---:|---:|---:|"]
     for row in report["backbone"]["latency"]:
-        rows.append(f"| {row['batch_size']} | {row['forward']['p50_ms']:.3f} | {row['forward']['p95_ms']:.3f} | "
-                    f"{row['features']['p50_ms']:.3f} | {row['features']['p95_ms']:.3f} |")
+        fwd, feat = row["forward"], row["features"]
+        rows.append(f"| {row['batch_size']} | {fwd['p50_ms']:.3f} | {fwd['p95_ms']:.3f} | {fwd['p99_ms']:.3f} | "
+                    f"{feat['p50_ms']:.3f} | {feat['p95_ms']:.3f} | {feat['p99_ms']:.3f} |")
     rows += ["", "## Rank and replay diagnostics", "", "| Component | Setting | Result |", "|---|---:|---:|"]
     for row in report["feature_projection"]:
         rows.append(f"| NullSpaceProjector | rank budget {row['rank_budget']} | rank {row['rank']}, "
@@ -113,10 +167,7 @@ def _markdown(report: dict) -> str:
 
 def profile(args: argparse.Namespace) -> dict:
     torch.manual_seed(args.seed)
-    torch.set_num_threads(1 if args.quick else max(1, torch.get_num_threads()))
-    device = torch.device(args.device)
-    if device.type == "cuda" and not torch.cuda.is_available():
-        raise ValueError("CUDA was requested but is unavailable")
+    device = args.device
     image_size = 32 if args.quick else 224
     if args.quick:
         model = TinyDefocus(embed_dim=32, depth=1, d_inner=48, d_state=4, patch_size=16,
@@ -146,8 +197,8 @@ def profile(args: argparse.Namespace) -> dict:
         images = torch.randn(batch, 3, image_size, image_size, device=device)
         with torch.no_grad():
             latency.append({"batch_size": batch,
-                "forward": _latency(lambda: backbone(images), warmup, repeats),
-                "features": _latency(lambda: backbone.extract_hidden(images), warmup, repeats)})
+                "forward": _latency(lambda: backbone(images), warmup, repeats, device),
+                "features": _latency(lambda: backbone.extract_hidden(images), warmup, repeats, device)})
 
     feature_projection = []
     hidden = torch.randn(max(256, feature_dim * 2), feature_dim, device=device)
@@ -175,8 +226,6 @@ def profile(args: argparse.Namespace) -> dict:
     update = torch.randn(d, d, device=device)
     eta_sweep = []
     for eta in args.etas:
-        if not 0 <= eta <= 1:
-            raise ValueError("etas must lie in [0, 1]")
         pmat = eta * null + (1 - eta) * torch.eye(d, device=device)
         eta_sweep.append({"eta": eta, "retained_update_norm": float((update @ pmat).norm() / update.norm())})
 
@@ -192,7 +241,7 @@ def profile(args: argparse.Namespace) -> dict:
         target = torch.cov(samples.T)
         error = float((reconstructed - target).norm() / target.norm())
         gen = torch.Generator().manual_seed(args.seed)
-        sample_ms = _latency(lambda: stats.sample(0, 32, gen), 1, repeats)["p50_ms"]
+        sample_ms = _latency(lambda: stats.sample(0, 32, gen), 1, repeats, device)["p50_ms"]
         lowrank.append({"rank": rank, "memory_bytes": stats.memory_bytes(),
                         "relative_covariance_error": error, "covariance_ms": covariance_ms,
                         "sample_ms": sample_ms})
@@ -204,8 +253,6 @@ def profile(args: argparse.Namespace) -> dict:
     new = old @ true_a + true_b
     sigma = torch.cov(new.T)
     for ridge in args.ridges:
-        if ridge <= 0:
-            raise ValueError("ridges must be positive")
         start = time.perf_counter(); a, b = fit_drift_map(old, new, ridge)
         solve_ms = (time.perf_counter() - start) * 1000
         residual = new.double() - (old.double() @ a.double() + b.double())
@@ -231,15 +278,16 @@ def profile(args: argparse.Namespace) -> dict:
             loss = torch.nn.functional.cross_entropy(new_head(replay_feats), replay_labels)
             loss.backward()
             optimizer.step()
-        timing = _latency(copy_head, warmup, repeats)
+        timing = _latency(copy_head, warmup, repeats, device)
         sleep_scaling.append({"class_count": nclass, "copy_and_retrain_step": timing})
 
     param_memory = {"vim_small_384_rank16_100_classes_bytes": _memory_bytes(100, 384, 16),
                     "tiny_defocus_rank16_100_classes_bytes": _memory_bytes(100, feature_dim, 16)}
-    return {"metadata": {"torch": torch.__version__, "python": platform.python_version(),
-            "device": str(device), "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
-            "seed": args.seed},
-        "backbone": {"variant": "TinyDefocus", "feature_dim": feature_dim, "parameters": breakdown, "latency": latency},
+    return {"metadata": {"torch": torch.__version__, "cuda": torch.version.cuda, "python": platform.python_version(),
+            "platform": platform.platform(), "device": str(device),
+            "device_name": torch.cuda.get_device_name(device) if device.type == "cuda" else platform.processor(),
+            "threads": torch.get_num_threads(), "mode": "quick" if args.quick else "full", "seed": args.seed},
+        "backbone": {"variant": "TinyDefocus" if args.quick else "Vim-small", "feature_dim": feature_dim, "parameters": breakdown, "latency": latency},
         "feature_projection": feature_projection,
         "param_null_space": {"synthetic_covariance_ms": covariance_ms, "synthetic_covariance_svd_ms": svd_ms,
             "adaptive_threshold_null_ratio": float(knee.float().mean()),
@@ -252,16 +300,18 @@ def profile(args: argparse.Namespace) -> dict:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--quick", action="store_true", help="use TinyDefocus, no checkpoint or dataset")
-    parser.add_argument("--device", default="cpu")
-    parser.add_argument("--seed", type=int, default=17)
+    parser.add_argument("--device", type=_device, default=torch.device("cpu"))
+    parser.add_argument("--seed", type=_seed, default=17)
     parser.add_argument("--batch-sizes", type=_positive_ints, default=[1, 4])
     parser.add_argument("--ranks", type=_positive_ints, default=[32, 64, 128, 200])
-    parser.add_argument("--etas", type=_floats, default=[.50, .65, .80, .90, .95, .99])
-    parser.add_argument("--ridges", type=_floats, default=[.01, .05, .1, .5, 1.0])
+    parser.add_argument("--etas", type=_etas, default=[.50, .65, .80, .90, .95, .99])
+    parser.add_argument("--ridges", type=_ridges, default=[.01, .05, .1, .5, 1.0])
     parser.add_argument("--class-counts", type=_positive_ints, default=[10, 50, 100, 200, 250])
     parser.add_argument("--out-md", type=Path)
     parser.add_argument("--out-json", type=Path)
     args = parser.parse_args()
+    if args.out_md and args.out_json and args.out_md.resolve() == args.out_json.resolve():
+        parser.error("--out-md and --out-json must be different files")
     report = profile(args)
     md = _markdown(report)
     print(md)
