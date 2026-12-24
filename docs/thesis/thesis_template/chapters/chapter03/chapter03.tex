@@ -248,18 +248,18 @@ The second was to run sleep inside the baselines' code. A separate trainer was w
 Finally, sleep trains a copy of the head and leaves the training head unmodified. This keeps the base learner's result and the HippoCortex result in the same run, at the cost of one extra linear layer in memory.
 
 \subsection{Development Process}
-Work was planned as cards on a shared Notion board, each with an owner, a priority and a due date. Most code was written on feature branches and joined through GitHub pull requests: 53 were merged between May and December 2026, and five were closed without merging. The training runs log their settings and results to Weights \& Biases, so a result in Chapter~\ref{chap:results} can be traced back to its run. Appendix~\ref{app:contributions} details the contributions of each member.
+Work was planned as cards on a shared Notion board, each with an owner, a priority and a due date. Most code was written on feature branches and joined through GitHub pull requests: 54 were merged between May and December 2026, and five were closed without merging. The training runs log their settings and results to Weights \& Biases, so a result in Chapter~\ref{chap:results} can be traced back to its run. Appendix~\ref{app:contributions} details the contributions of each member.
 
 The plan changed more than once. The benchmark work finished about three months later than the proposal said. Two large pieces of it were not in the proposal: moving both baselines to a common backbone, and replacing the first design after it failed.
 
 \subsection{Software Testing}
-The code has 491 automated tests, written with \code{pytest}. On a computer without a GPU, 485 run and 6 are skipped because they need one. There are two kinds:
+The code has 515 automated tests, written with \code{pytest}. On a computer without a GPU, 509 run and 6 are skipped because they need one. There are two kinds:
 \begin{itemize}
     \item \textbf{Unit tests} check one part at a time. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase only trains rows of classes already seen, and that the metric code matches hand-computed values.
     \item \textbf{Integration tests} run the harnesses with a very small Vision Mamba and random images. They check that sleep leaves the training head unchanged, that a saved checkpoint loads back exactly, and that the settings in the final notebooks give the intended runs.
 \end{itemize}
 
-The tests cover 95\% of the \code{hippocortex} package, counting lines and branches, and 98\% of the sleep module. The Inf-SSM harness folder has 68\%, because its full training loop, data download and GPU code are exercised only by real runs. The original Mamba-CL training program has no unit tests of its own; it was checked by comparing its results with the published ones.
+The tests cover 95\% of the \code{hippocortex} package, counting lines and branches, and 98\% of the sleep module. The Inf-SSM harness folder has 68\%, because its full training loop, data download and GPU code are exercised only by real runs. The original Mamba-CL training program is unit tested only in parts, such as its null-space optimiser; as a whole it was checked by comparing its results with the published ones.
 
 For most of the project no server ran the tests automatically. A GitHub Actions workflow that runs them on every pull request was added only at the end, in December 2026.
 
