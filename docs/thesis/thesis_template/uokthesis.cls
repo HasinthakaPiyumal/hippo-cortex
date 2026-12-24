@@ -214,11 +214,11 @@
         % Student names, each with the student number below
         {\large BY}\\[0.2cm]
         {\large
-        \begin{tabular}{@{}l@{}}
-            \textbf{\@studentonename} \\ \hspace*{0.6cm}\@studentoneno \\
-            \textbf{\@studenttwoname} \\ \hspace*{0.6cm}\@studenttwono \\
-            \textbf{\@studentthreename} \\ \hspace*{0.6cm}\@studentthreeno \\
-            \textbf{\@studentfourname} \\ \hspace*{0.6cm}\@studentfourno \\
+        \begin{tabular}{@{}c@{}}
+            \textbf{\@studentonename} \\ \@studentoneno \\
+            \textbf{\@studenttwoname} \\ \@studenttwono \\
+            \textbf{\@studentthreename} \\ \@studentthreeno \\
+            \textbf{\@studentfourname} \\ \@studentfourno \\
         \end{tabular}}\\[0.8cm]
         
         % Academic Year
