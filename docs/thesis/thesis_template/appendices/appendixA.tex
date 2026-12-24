@@ -3,7 +3,7 @@
 \chapter{Source Code}
 \label{app:code}
 
-This appendix gives the link to the project repository and shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder. Section~\ref{sec:method_overview} describes these parts.
+This appendix links to the project repository and presents the core sleep-phase implementation from \code{hippocortex/cl}/\code{sleep.py}. Section~\ref{sec:method_overview} describes the corresponding methods.
 
 \section{Project Repository}
 \label{sec:app_repo}
@@ -12,12 +12,12 @@ The full code, with its 515 tests, is in a public GitHub repository:
 \begin{center}
     \url{https://github.com/HasinthakaPiyumal/hippo-cortex}
 \end{center}
-The \code{hippocortex} folder holds the sleep phase and the original framework, and \code{baselines} the training code of Mamba-CL and Inf-SSM. The Weights \& Biases record of each run stores the commit of the code it used.
+The \code{hippocortex} directory contains the sleep phase and the original framework. The \code{baselines} directory contains the training code for Mamba-CL and Inf-SSM. Weights \& Biases records the Git commit associated with each run.
 
 \section{Drift Map}
 \label{sec:app_drift}
 
-Listing~\ref{lst:app_drift} implements the drift map of Equation~\ref{eq:map}. The code keeps features as rows, so it writes the map as $xA + b$, the row form of $A^\top z + b$. Some long lines are wrapped.
+Listing~\ref{lst:app_drift} implements the drift map of Equation~\ref{eq:map}. The implementation stores feature vectors as rows and therefore expresses the transformation as $xA + b$, the row-vector equivalent of $A^\top z + b$. Some long lines are wrapped.
 
 \begin{lstlisting}[language=Python, caption={Fitting the drift map}, label={lst:app_drift}]
 def fit_drift_map(old: Tensor, new: Tensor,
@@ -44,7 +44,7 @@ def fit_drift_map(old: Tensor, new: Tensor,
 \section{Class Traces}
 \label{sec:app_code_trace}
 
-The class \code{LowRankStats} holds the per-class traces and is shown in two parts. Listing~\ref{lst:app_trace} builds a trace from features and moves it through the drift map (Equation~\ref{eq:move}). Listing~\ref{lst:app_trace2} splits a covariance into directions and residual variance and draws synthetic features (Equation~\ref{eq:sample}).
+The \code{LowRankStats} class stores per-class traces. Listing~\ref{lst:app_trace} constructs a trace from features and applies the drift map (Equation~\ref{eq:move}). Listing~\ref{lst:app_trace2} decomposes the covariance matrix into principal directions and residual variances and samples synthetic features (Equation~\ref{eq:sample}).
 
 \begin{lstlisting}[language=Python, caption={The low-rank class trace: building and moving}, label={lst:app_trace}]
 class LowRankStats:
@@ -122,9 +122,9 @@ class LowRankStats:
 \section{Training the Head Copy}
 \label{sec:app_head}
 
-Listing~\ref{lst:app_head} shows the training loop of the sleep phase, which updates only the head copy.
+Listing~\ref{lst:app_head} shows how the sleep phase updates only the separate copy of the classification head.
 
-\begin{lstlisting}[language=Python, caption={One sleep: training the head copy on synthetic features}, label={lst:app_head}]
+\begin{lstlisting}[language=Python, caption={Training a copy of the classification head on synthetic features during sleep}, label={lst:app_head}]
     def _train_head(self, head: nn.Linear, x: Tensor, y: Tensor,
                     hi: int) -> float:
         """CE over logits[:, :hi]: only rows < hi get a gradient

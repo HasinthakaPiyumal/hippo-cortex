@@ -209,19 +209,19 @@
         {\large UNIVERSITY OF KELANIYA}\\[0.8cm]
         
         % Group Information
-        {\large\bfseries Group Number: \@groupnumber}\\[0.5cm]
+        {\large\bfseries \@groupnumber}\\[0.6cm]
         
-        % Student Information List (Centered formatted block)
+        % Student names, each with the student number below
+        {\large BY}\\[0.2cm]
         {\large
-        \begin{tabular}{c@{\hspace{0.3cm}-\hspace{0.3cm}}l@{\hspace{0.3cm}-\hspace{0.3cm}}l}
-            \@studentoneno & \@studentonename & \@studentonerole \\
-            \@studenttwono & \@studenttwoname & \@studenttworole \\
-            \@studentthreeno & \@studentthreename & \@studentthreerole \\
-            \@studentfourno & \@studentfourname & \@studentfourrole \\
+        \begin{tabular}{@{}l@{}}
+            \textbf{\@studentonename} \\ \hspace*{0.6cm}\@studentoneno \\
+            \textbf{\@studenttwoname} \\ \hspace*{0.6cm}\@studenttwono \\
+            \textbf{\@studentthreename} \\ \hspace*{0.6cm}\@studentthreeno \\
+            \textbf{\@studentfourname} \\ \hspace*{0.6cm}\@studentfourno \\
         \end{tabular}}\\[0.8cm]
         
-        % Supervisor Information
-        {\large\bfseries Academic Supervisor: \@supervisorname}\\[0.3cm]
+        % Academic Year
         {\large \@academicyear}\\[0.8cm]
         
         \vfill

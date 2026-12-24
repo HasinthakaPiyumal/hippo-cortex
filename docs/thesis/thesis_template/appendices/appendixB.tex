@@ -6,7 +6,7 @@
 \section{Accuracy After Each Task}
 \label{sec:app_curves}
 
-Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: average accuracy on all seen classes after each task, CIFAR-100, 10 tasks, Inf-SSM's setup, mean of seeds 0, 10 and 100.
+Table~\ref{tab:app_curve} reports the values plotted in Figure~\ref{fig:aa_curve} for CIFAR-100 under the Inf-SSM setup. The table gives average accuracy on all classes encountered after each of ten tasks, averaged across seeds 0, 10 and 100.
 
 \begin{table}[H]
     \centering
@@ -25,10 +25,10 @@ Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: av
     \end{tabular}
 \end{table}
 
-\section{Accuracy on Each Task at the End}
+\section{Final Accuracy by Task}
 \label{sec:app_lastrow}
 
-Table~\ref{tab:app_lastrow} gives the numbers behind Figure~\ref{fig:lastrow}: the accuracy on the classes of each task after the last one.
+Table~\ref{tab:app_lastrow} reports the final accuracy for the classes in each task, as shown in Figure~\ref{fig:lastrow}.
 
 \begin{table}[H]
     \centering
@@ -50,11 +50,11 @@ Table~\ref{tab:app_lastrow} gives the numbers behind Figure~\ref{fig:lastrow}: t
 \section{Trace Width and Position}
 \label{sec:app_trace}
 
-Table~\ref{tab:app_trace} gives the numbers behind Figure~\ref{fig:trace_width} and the distance of each stored mean from the true mean.
+Table~\ref{tab:app_trace} reports the values plotted in Figure~\ref{fig:trace_width} and the distance between each stored class mean and its empirical counterpart.
 
 \begin{table}[H]
     \centering
-    \caption[Stored traces against the real features]{Stored traces against the real features under the final backbone (CIFAR-100, after task 10, seeds 0 and 10). Medians over each task's 10 classes in both seeds (20 values) of the width (trace of the covariance) and of the distance from the stored mean to the true mean.}
+    \caption[Stored traces and empirical feature distributions]{Stored traces and empirical feature distributions from the final backbone (CIFAR-100, after task 10, seeds 0 and 10). Each entry is the median of 20 observations from ten classes per task across two seeds. Width is the trace of the covariance matrix, and mean distance measures the distance between the stored and empirical class means.}
     \label{tab:app_trace}
     \small
     \begin{tabular}{lccccc}
@@ -80,7 +80,7 @@ Table~\ref{tab:app_trace} gives the numbers behind Figure~\ref{fig:trace_width} 
 \section{Short Oracle Run}
 \label{sec:app_oracle}
 
-Table~\ref{tab:app_oracle} gives the numbers behind Figure~\ref{fig:oracle}, from the short run that compares the sleep heads with the two oracles of Section~\ref{sec:baselines}.
+Table~\ref{tab:app_oracle} reports the values plotted in Figure~\ref{fig:oracle} for the short experiment comparing the sleep heads with the two oracles described in Section~\ref{sec:baselines}.
 
 \begin{table}[H]
     \centering
@@ -103,14 +103,14 @@ Table~\ref{tab:app_oracle} gives the numbers behind Figure~\ref{fig:oracle}, fro
 \end{table}
 
 \clearpage
-\section{Results of Every Seed}
+\section{Results by Random Seed}
 \label{sec:app_seeds}
 
-Table~\ref{tab:app_seeds} gives the result of every seed in the four settings with three seeds.
+Table~\ref{tab:app_seeds} reports individual results for each of the four settings evaluated with three seeds.
 
 \begin{table}[H]
     \centering
-    \caption[Results of every seed]{Results of every seed, in the order 0 / 10 / 100. \emph{Old}, \emph{New}: final accuracy on all tasks except the newest, and on the newest.}
+    \caption[Results by random seed]{Results by random seed, presented in the order 0, 10 and 100. \emph{Old} denotes mean final accuracy on earlier tasks, and \emph{New} denotes final accuracy on the newest task.}
     \label{tab:app_seeds}
     \footnotesize
     \setlength{\tabcolsep}{4pt}
@@ -145,11 +145,11 @@ Table~\ref{tab:app_seeds} gives the result of every seed in the four settings wi
 \section{Statistical Tests}
 \label{sec:app_tests}
 
-Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero. The table also gives the 95\% confidence interval of each difference and, because it holds 24 tests, a second $p$-value with the Holm correction \cite{holm1979simple} over all of them. After this correction 8 tests stay below 0.05. For AA these are the gains over the plain head on CIFAR-100: the map in both setups, and stale traces in Inf-SSM's setup. For FM they are all three comparisons on CIFAR-100 in Inf-SSM's setup, and map against stale traces on ImageNet-R with both learners. The gain of the map in AA with Inf-SSM is large on every seed, but with three seeds its corrected $p$ is 0.066.
+Table~\ref{tab:app_tests} reports two-sided paired $t$-tests across seeds 0, 10 and 100 for the main comparisons in Chapter~\ref{chap:results}. ``Map'' denotes HippoCortex, ``stale'' denotes replay without drift correction and ``plain'' denotes the original classifier of the base learner. With only three seeds, the tests have limited statistical power. A $p$-value above 0.05 does not establish that the true difference is zero. For each difference, the table reports a 95\% confidence interval and both the uncorrected $p$-value and the $p$-value adjusted using the Holm procedure across all 24 tests \cite{holm1979simple}. Eight adjusted $p$-values are below 0.05. For AA, the three comparisons meeting this threshold are gains over the plain head on CIFAR-100. These include the map under both setups and stale replay under the Inf-SSM setup. For FM, the five comparisons comprise all three contrasts on CIFAR-100 under the Inf-SSM setup and the map versus stale replay on ImageNet-R with each learner. On ImageNet-R with Inf-SSM, the map improves AA over stale replay by a large margin for each seed, although the Holm-adjusted $p$-value is 0.066.
 
 \begin{table}[H]
     \centering
-    \caption[Paired $t$-tests over three seeds]{Paired $t$-tests over three seeds: mean difference in points with its 95\% confidence interval, the $p$-value, and the $p$-value after the Holm correction over all 24 tests.}
+    \caption[Paired $t$-tests over three seeds]{Paired $t$-tests across three seeds. Each comparison reports the mean difference in percentage points, its 95\% confidence interval, the uncorrected $p$-value and the Holm-adjusted $p$-value across all 24 tests.}
     \label{tab:app_tests}
     \footnotesize
     \setlength{\tabcolsep}{2.7pt}
