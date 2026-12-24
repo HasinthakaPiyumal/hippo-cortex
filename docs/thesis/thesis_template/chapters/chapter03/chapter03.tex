@@ -9,19 +9,19 @@
 \section{Research Design}
 \label{sec:research_design}
 
-The research followed an iterative design. Each component was built, evaluated on standard image benchmarks, and revised when the results called for it. The work had five steps:
+The study followed an iterative design. Each component was developed, evaluated on standard image benchmarks and refined in response to the results. The work had five stages:
 \begin{enumerate}
     \item The baselines, Mamba-CL and Inf-SSM, were reproduced on the same Vision Mamba backbone and compared with the published results.
-    \item The memory format was chosen on a frozen backbone, where features do not move, by comparing ways to store and replay old classes. The initial design, one Gaussian per task with a CVAE generator, underperformed the baseline without replay. Among the compact formats, per-class low-rank traces gave the best balance of accuracy and memory (Section~\ref{sec:res_trace_choice}).
-    \item ``Oracle'' runs that replay real features then showed what limits replay: the traces were sufficiently expressive but became stale as the backbone kept learning (Section~\ref{sec:res_oracle}).
-    \item The drift map was added to correct this, and the full method was evaluated over three seeds, two datasets, two training setups and longer sequences.
-    \item To test the sleep phase as a plug-in, it was added unchanged to Inf-SSM. A third dataset (Caltech-256) was also included, together with comparisons against a frozen ImageNet backbone and simple class-statistics heads.
+    \item Alternative methods of storing and replaying earlier classes were compared using a frozen backbone to eliminate feature drift. The initial design, one Gaussian per task with a CVAE generator, underperformed the baseline without replay. Among the compact representations, low-rank class traces offered the best balance between accuracy and memory use (Section~\ref{sec:res_trace_choice}).
+    \item Oracle experiments with real features then showed that the traces were expressive enough but became misaligned as the backbone continued to learn (Section~\ref{sec:res_oracle}).
+    \item An affine map was introduced to compensate for feature drift. The evaluation covered two datasets and two training setups, with three seeds for the main experiments and separate tests on longer sequences.
+    \item The unchanged sleep phase was integrated into Inf-SSM to assess its portability. A third dataset (Caltech-256) was also included, together with comparisons against a frozen ImageNet backbone and simple class-statistics heads.
 \end{enumerate}
 
 \section{Development Environment}
 \label{sec:development_environment}
 
-Table~\ref{tab:hardware} lists the hardware and software used. The models were trained on Kaggle, on two T4 GPUs.
+Table~\ref{tab:hardware} lists the hardware and software used. Training used two T4 GPUs on Kaggle.
 
 \begin{table}[ht]
     \centering
@@ -41,87 +41,87 @@ Table~\ref{tab:hardware} lists the hardware and software used. The models were t
     \end{tabular}
 \end{table}
 
-Kaggle stops a session after 12 hours, which is shorter than some of the runs. Each run therefore saves a checkpoint after every task and can continue from it in a new session.
+Because some runs exceeded the 12-hour session limit, the training code saved a checkpoint after each task so that training could resume in a new session.
 
 \section{Method Overview}
 \label{sec:method_overview}
 
-Figure~\ref{fig:research_framework} in Section~\ref{sec:background} shows the loop. The model has two parts: a backbone $\phi$ (Vim-small), which maps an input image $x$ to a feature vector $z = \phi(x) \in \mathbb{R}^{d}$ with $d = 384$, and a linear head $W$ that outputs one score per class. One head is shared by all tasks. For each task $t$:
+Figure~\ref{fig:research_framework} (Section~\ref{sec:background}) illustrates the training cycle. The Vim-small backbone $\phi$ maps an input image $x$ to a feature vector $z = \phi(x) \in \mathbb{R}^{d}$, where $d = 384$. A linear classification head $W$, shared across all tasks, produces one score per class. For each task $t$:
 \begin{enumerate}
-    \item \textbf{Awake:} train the backbone and head on the task's images with the base learner (Mamba-CL or Inf-SSM), exactly as it normally trains.
-    \item \textbf{Move old traces:} fit a drift map from the old backbone's features to the new backbone's features on this task's images, and use it to move every stored class trace.
+    \item \textbf{Awake:} train the backbone and classification head on the current task's images using the standard procedure of the base learner (Mamba-CL or Inf-SSM).
+    \item \textbf{Update existing traces:} use the current task's images to fit a map from features extracted before training to those extracted afterwards, and apply this map to all stored class traces.
     \item \textbf{Save new traces:} compute a trace for each new class from its features.
     \item \textbf{Sleep:} draw synthetic features from all traces and use them to retrain a separate copy of the head.
 \end{enumerate}
-At test time the model uses the backbone with the head copy. Figure~\ref{fig:architecture} shows the parts and how data moves between them.
+At test time, the model uses the backbone and the retrained copy of the head. Figure~\ref{fig:architecture} illustrates the components and the flow of data between them.
 
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter03/figures/architecture.tex}
-    \caption[Parts of HippoCortex]{Parts of HippoCortex for task $t$. Blue: the base learner, which trains as it normally would. Orange: the parts HippoCortex adds. The drift map is fitted on the task's images passed through the old and the new backbone. Dashed: the test path, which uses the backbone and the head copy.}
+    \caption[Components of HippoCortex]{Components of HippoCortex for task $t$. Blue denotes the unmodified base learner, and orange denotes the components added by HippoCortex. The drift map is fitted to paired features extracted from the same task images before and after training. The dashed line shows the inference path through the backbone and the retrained copy of the head.}
     \label{fig:architecture}
 \end{figure}
 
 \subsection{Awake Phase}
-HippoCortex does not change the awake phase: the base learner trains as it normally would. In most runs this is Mamba-CL \cite{chengMambaCLOptimizingSelective2025}. The gradients of the backbone are projected into the null space of earlier tasks' inputs (Equation~\ref{eq:null_space_projection}), with a threshold $\eta$ that sets how much is protected, and only the selective-scan parameters ($A$ and the layers that produce $B$, $C$ and $\Delta$), the output projection of each block and the head are trained. The head is trained with cross-entropy on the current task's classes only. In one set of runs the base learner is Inf-SSM \cite{leeExemplarFreeContinualLearning2026}, which trains every parameter with its own regulariser. The sleep phase never changes the backbone or the training head, so the awake learner is the same model as the base method. One run therefore yields both the base method's result and the HippoCortex result on the same backbone, which makes the comparison fair. This holds within one run. In separate runs with and without sleep, the learner's random choices can differ, because setting up the sleep phase also draws from the global random number generator (Section~\ref{sec:res_infssm}).
+HippoCortex retains the base learner's standard awake phase. Most experiments use Mamba-CL \cite{chengMambaCLOptimizingSelective2025}. The backbone gradients are projected onto the null space of earlier tasks' inputs (Equation~\ref{eq:null_space_projection}). The threshold $\eta$ determines the extent of protection. Training updates only the selective-scan parameters ($A$ and the layers that produce $B$, $C$ and $\Delta$), each block's output projection and the classification head. The head is trained with cross-entropy on the current task's classes only. A separate set of experiments uses Inf-SSM \cite{leeExemplarFreeContinualLearning2026}, which trains all parameters with its own regulariser. Sleep replay leaves the backbone and the original training head unchanged. Each run therefore allows a paired comparison between the base learner and HippoCortex using exactly the same backbone. Separate runs with and without sleep may produce different random choices during training because initialising the sleep phase also draws from the global random number generator (Section~\ref{sec:res_infssm}).
 
 \subsection{Class Traces}
 \label{sec:traces}
-For each class $c$ a \emph{trace} is kept instead of its images. Let $\mu_c$ and $\Sigma_c$ be the mean and covariance of the class's training features at the end of its task. The full covariance has $384 \times 384$ numbers, which is too large to store for every class on an edge device. Only the following statistics are kept:
+For each class $c$, HippoCortex stores a \emph{trace} in place of the training images. Let $\mu_c$ and $\Sigma_c$ be the mean and covariance of the class's training features at the end of its task. A full covariance matrix contains $384 \times 384$ entries per class, exceeding the intended storage budget for an edge device. Only the following statistics are kept:
 \begin{itemize}
     \item the mean $\mu_c \in \mathbb{R}^{d}$,
-    \item the top $k = 16$ directions of the spread $U_c \in \mathbb{R}^{d \times k}$ and their sizes $\lambda_c \in \mathbb{R}^{k}$,
+    \item the $k = 16$ leading eigenvectors $U_c \in \mathbb{R}^{d \times k}$ of the covariance matrix and their eigenvalues $\lambda_c \in \mathbb{R}^{k}$,
     \item the residual variance of each feature, $r_c = \mathrm{diag}\big(\Sigma_c - U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top\big)$, clipped at zero.
 \end{itemize}
-The trace is a Gaussian whose covariance is low-rank plus diagonal. It is close to probabilistic PCA \cite{tipping1999ppca}, but keeps a separate residual variance for each feature where probabilistic PCA uses one for all. A synthetic feature for class $c$ is drawn by sampling two random vectors and combining them (Appendix~\ref{app:code}, Listings~\ref{lst:app_trace} and~\ref{lst:app_trace2}):
+Each trace represents a Gaussian distribution with a low-rank covariance component and a diagonal residual. Unlike probabilistic PCA \cite{tipping1999ppca}, which uses a shared residual variance, this representation allows a separate residual variance for each feature. A synthetic feature for class $c$ is drawn by sampling two random vectors and combining them (Appendix~\ref{app:code}, Listings~\ref{lst:app_trace} and~\ref{lst:app_trace2}):
 \begin{equation}
     \tilde{z} = \mu_c + U_c \big(\sqrt{\lambda_c} \odot e_1\big) + \sqrt{r_c} \odot e_2,
     \qquad e_1 \sim \mathcal{N}(0, I_k),\; e_2 \sim \mathcal{N}(0, I_d).
     \label{eq:sample}
 \end{equation}
-A trace holds $2d + dk + k = 6{,}928$ numbers, which is 27.7\,KB in 32-bit floats, or 2.8\,MB for 100 classes. The size is fixed per class, so the total grows linearly with the number of classes. It counts only what is kept between tasks for the traces, not the model, the base learner's own memory, the optimiser state or temporary tensors. The runs in this thesis used an earlier version of the code that kept each trace inside a larger matrix, so it could hold up to 593\,KB per class in working memory. This was identified and corrected after the runs. The stored values, and so the results, are the same. Storing all real training features of CIFAR-100 would take 76.8\,MB in the same format, and storing the images much more. For comparison, Mamba-CL's projection keeps input covariances of 404\,MB, and Inf-SSM keeps a 104\,MB copy of the previous model.
+Each trace contains $2d + dk + k = 6{,}928$ values. At 32 bits per value, this is 27.7\,KB per class. Storage grows linearly with the number of classes and reaches 2.8\,MB for 100 classes. This estimate covers only the traces retained between tasks. It excludes the model, the base learner's additional memory, the optimiser state and temporary tensors. The implementation used in these experiments stored each trace within a larger matrix, increasing working memory use to as much as 593\,KB per class. The implementation was corrected after the experiments. The stored values and reported results remain unchanged. Storing all CIFAR-100 training features in the same format would require 76.8\,MB. Storing the images would require substantially more space. For comparison, Mamba-CL stores 404\,MB of input covariance matrices for projection, and Inf-SSM retains a 104\,MB copy of the previous model.
 
 \subsection{Drift Map}
 \label{sec:driftmap}
-After a class's task ends, the backbone keeps learning, so its features keep moving. The stored trace then describes features the model no longer produces (Figure~\ref{fig:drift_idea}a). An affine map corrects this.
+As the backbone learns subsequent tasks, the feature distribution of an earlier class can shift away from its stored trace (Figure~\ref{fig:drift_idea}a). HippoCortex uses an affine map to compensate for this drift.
 
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter03/figures/drift_idea.tex}
-    \caption[The drift problem and the drift map]{The drift problem. (a) A class's real features have moved since its trace was stored. (b) The drift map moves the trace's mean and shape towards where the class is now.}
+    \caption[The drift problem and the drift map]{The drift problem. (a) The class feature distribution has shifted since the trace was stored. (b) The drift map adjusts the trace's mean and covariance to approximate the current distribution.}
     \label{fig:drift_idea}
 \end{figure}
 
-Before training on task $t$, its training images are passed through the old backbone and their features $X = \phi_{t-1}(x)$ are kept. After training, the same images are passed through the new backbone, $Y = \phi_t(x)$. Both matrices hold one feature per row. The aim is a map $z \mapsto A^\top z + b$ that takes each row of $X$ to the matching row of $Y$. It is fitted by ridge regression, pulled towards ``no change'' (the identity matrix $I$). With $X_c$ and $Y_c$ the features minus their means $\bar{x}$ and $\bar{y}$, the matrix $A$ minimises
+Before training on task $t$, the previous backbone extracts features $X = \phi_{t-1}(x)$ from the task's training images. After training, the updated backbone extracts features $Y = \phi_t(x)$ from the same images. Each row of either matrix represents one image. The objective is to fit an affine map $z \mapsto A^\top z + b$ that aligns each row of $X$ with the corresponding row of $Y$. Ridge regression regularises $A$ towards the identity matrix $I$. Let $X_c$ and $Y_c$ denote the feature matrices centred on their respective means $\bar{x}$ and $\bar{y}$. The matrix $A$ is the solution of
 \begin{equation}
     \min_{A}\; \lVert X_c A - Y_c \rVert_F^2 + \lambda \lVert A - I \rVert_F^2 .
     \label{eq:map_objective}
 \end{equation}
-The first term asks the mapped old features to match the new ones. The second keeps $A$ near the identity, whereas standard ridge regression would pull it towards zero and so shrink every direction the data does not cover. Setting the gradient to zero, $X_c^\top (X_c A - Y_c) + \lambda (A - I) = 0$, gives the closed form
+The first term penalises discrepancies between the transformed features and the current features. The second regularises $A$ towards the identity. Standard ridge regression would shrink $A$ towards zero, attenuating directions poorly represented in the data. Setting the gradient to zero, $X_c^\top (X_c A - Y_c) + \lambda (A - I) = 0$, gives the closed form
 \begin{equation}
     A = \big(X_c^\top X_c + \lambda I\big)^{-1} \big(X_c^\top Y_c + \lambda I\big),
     \qquad b = \bar{y} - A^\top \bar{x},
     \label{eq:map}
 \end{equation}
-where $\lambda = \rho \cdot \mathrm{tr}(X_c^\top X_c)/d$ and $\rho = 0.1$. A larger $\lambda$ keeps $A$ closer to $I$, so in directions where the task's features carry little information the map changes little. The fit needs one matrix solve and no training loop (Appendix~\ref{app:code}, Listing~\ref{lst:app_drift}).
+where $\lambda = \rho \cdot \mathrm{tr}(X_c^\top X_c)/d$ and $\rho = 0.1$. A larger $\lambda$ keeps $A$ closer to $I$, limiting changes in directions poorly represented by the current task's features. Fitting the map requires solving a single linear system without iterative training (Appendix~\ref{app:code}, Listing~\ref{lst:app_drift}).
 
-Every old trace is then moved through the map. Both its mean and its covariance move:
+HippoCortex then applies the fitted map to each previously stored trace. Both its mean and its covariance move:
 \begin{equation}
     \mu_c \leftarrow A^\top \mu_c + b, \qquad \Sigma_c \leftarrow A^\top \Sigma_c A,
     \label{eq:move}
 \end{equation}
-where $\Sigma_c = U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top + \mathrm{diag}(r_c)$ is rebuilt from the trace, and the result is split again into 16 directions plus residual variance. Moving the covariance matters because the sleep phase samples from the whole distribution, not just the mean. Methods such as SDC \cite{yu2020sdc} move only the mean. The ridge also keeps the map stable when the current task's features span few directions, and the residual of the fit tells how much of the change the map explains. This residual is reported as the unexplained share: the squared error of the mapped features divided by the squared change without a map, both summed over the task's images.
+where $\Sigma_c = U_c\, \mathrm{diag}(\lambda_c)\, U_c^\top + \mathrm{diag}(r_c)$ is rebuilt from the trace, and the result is split again into 16 directions plus residual variance. Updating the covariance matters because sleep replay samples from the entire distribution. Methods such as SDC \cite{yu2020sdc} update only the mean. Ridge regularisation stabilises the fit when the current features span few directions. The unexplained share is the sum of squared errors after mapping divided by the sum of squared feature changes before mapping, with both sums taken over the current task's images.
 
 \subsection{Sleep Phase}
 \label{sec:sleepphase}
-After the traces of the new classes are added, the sleep phase trains a \emph{head copy} $W'$. This copy is kept from one sleep to the next. Its rows for the new classes are first copied from the training head $W$. At the start of each sleep, 200 synthetic features per seen class are drawn once with Equation~\ref{eq:sample}. The head copy is then trained on this set with cross-entropy over all classes seen so far, for 200 Adam \cite{kingma2015adam} steps with learning rate $10^{-3}$ and batches of 256 drawn from the set with replacement (Listing~\ref{lst:app_head}). With ten classes per task, this fixed budget covers the set about 26 times after task 1 but only 2.6 times after task 10. The sleep phase needs only the traces: no images and no generator network. One sleep head takes 3 to 4 seconds per task, and all ten evaluated heads together take 25 to 42 seconds.
+After storing the new class traces, HippoCortex trains a separate \emph{head copy} $W'$. It retains $W'$ between sleep phases and initialises the rows for new classes from the training head $W$. At the start of each sleep phase, Equation~\ref{eq:sample} is used to sample a fixed set of 200 synthetic features for each class encountered so far. Training minimises cross-entropy over these classes using 200 Adam \cite{kingma2015adam} steps at a learning rate of $10^{-3}$. Each batch contains 256 samples drawn with replacement (Listing~\ref{lst:app_head}). With ten classes per task, the number of samples drawn corresponds to about 26 times the size of the replay set after task 1 and 2.6 times its size after task 10. Sleep replay requires only the stored traces and operates without images or a generator network. Training one head during sleep takes 3 to 4 seconds per task. Training all ten heads takes 25 to 42 seconds in total per task.
 
-A separate copy is trained, instead of the training head itself, so that the awake phase is never affected. If sleep changed the training head, the next task's training would start from a different head, and a gain could no longer be attributed to sleep alone.
+Training a separate copy preserves the training head for the next awake phase. Updating the training head would change the initial conditions for the next task and make it difficult to isolate the effect of replay.
 
 The full procedure for one task is given in Algorithm~\ref{alg:hippocortex}.
 
 \begin{algorithm}[ht]
-\caption{HippoCortex: one task}
+\caption{HippoCortex procedure for a single task}
 \label{alg:hippocortex}
 \begin{algorithmic}[1]
 \Require Task $t$ images $D_t$ with new classes $\mathcal{Y}_t$; backbone $\phi_{t-1}$; training head $W$; head copy $W'$; traces $\{\mathcal{T}_c\}$ of old classes
@@ -151,50 +151,50 @@ The full procedure for one task is given in Algorithm~\ref{alg:hippocortex}.
 
 \subsection{Datasets}
 \begin{itemize}
-    \item \textbf{CIFAR-100} \cite{krizhevsky2009cifar}: 100 classes of small natural images, 50,000 for training and 10,000 for testing. Split into 10 tasks of 10 classes, and also into 20 tasks of 5 classes, in the standard class order.
-    \item \textbf{ImageNet-R} \cite{hendrycksManyFacesRobustness2021}: 200 ImageNet classes drawn as art, cartoons, sketches, toys and similar renditions. Split into 10 tasks of 20 classes and 20 tasks of 10, with 80\% of the images for training (24,000) and 20\% for testing (6,000). The split is random with a fixed seed, so it is the same in every run.
-    \item \textbf{Caltech-256} \cite{griffin2007caltech}: object photographs. As in Inf-SSM's code, the first 250 of its 257 class folders are used, in 10 tasks of 25, split 80/20 as above into 22,498 training and 5,625 test images (one seed).
+    \item \textbf{CIFAR-100} \cite{krizhevsky2009cifar} contains 50,000 training images and 10,000 test images across 100 classes. The experiments used the standard class order in two configurations, with 10 tasks of 10 classes or 20 tasks of 5 classes.
+    \item \textbf{ImageNet-R} \cite{hendrycksManyFacesRobustness2021} contains artistic renditions of 200 ImageNet classes, including cartoons, sketches and toys. The experiments used 10 tasks of 20 classes or 20 tasks of 10 classes. A fixed random seed ensured that all runs used the same split of 24,000 training images (80\%) and 6,000 test images (20\%).
+    \item \textbf{Caltech-256} \cite{griffin2007caltech} contains photographs of objects. Following the Inf-SSM implementation, the experiment used the first 250 of 257 class folders, grouped into 10 tasks of 25 classes. A single seed produced an 80/20 split of 22,498 training images and 5,625 test images.
 \end{itemize}
-On all three datasets the classes keep their standard order, and all images are resized to $224 \times 224$ pixels.
+All three datasets retained their standard class order, and all images were resized to $224 \times 224$ pixels.
 
 \subsection{Training Setups}
-Mamba-CL and Inf-SSM use different training recipes, so HippoCortex was evaluated in both:
+HippoCortex was evaluated under the training protocols of both Mamba-CL and Inf-SSM:
 \begin{itemize}
-    \item \textbf{Inf-SSM's setup} (the primary setup): one head shared by all tasks, RandAugment \cite{cubuk2020randaugment}, mixup \cite{zhang2018mixup}, CutMix \cite{yun2019cutmix} and random erasing \cite{zhong2020randomerasing}, batch size 128, and the best epoch picked on a held-out 10\% of the training images. This leaves 45,000 images for training on CIFAR-100, 21,600 on ImageNet-R and 20,248 on Caltech-256. As in Inf-SSM's code, the epoch is picked by the accuracy on the newest task's held-out images, predicting over all seen classes. This rule looks only at the newest classes, so it favours epochs that suit them, which may lower the plain head's accuracy relative to a fixed epoch. Mamba-CL's projection and optimiser are integrated into this loop, and the weight decay of the head is removed, which would otherwise erase the rows of old classes.
-    \item \textbf{Mamba-CL's own setup}: the authors' code and recipe, with AutoAugment \cite{cubuk2019autoaugment}, batch size 200 and the model after the last epoch. This code keeps one head per task and joins them at test time, but each is trained the same way as the shared head above, so it is still class-incremental. The authors' script starts from De-focus Mamba-Large \cite{taoLearning1DCausal} weights pre-trained on ImageNet-21k and trains for 50 epochs per task; the runs here use the ImageNet Vim-small and 40 epochs. This setting is therefore the authors' recipe on the Vim-small backbone, not their published configuration.
+    \item \textbf{Inf-SSM's setup} (the primary setup) uses a single head shared by all tasks, RandAugment \cite{cubuk2020randaugment}, mixup \cite{zhang2018mixup}, CutMix \cite{yun2019cutmix}, random erasing \cite{zhong2020randomerasing} and a batch size of 128. The best epoch is selected on a held-out 10\% of the training images. This leaves 45,000 images for training on CIFAR-100, 21,600 on ImageNet-R and 20,248 on Caltech-256. Following the Inf-SSM implementation, the best epoch was selected by evaluating accuracy on held-out images from the newest task, with predictions over all classes seen so far. This criterion favours the newest classes and may reduce the plain head's overall accuracy relative to a fixed epoch. The training loop incorporated the Mamba-CL projection and optimiser. Weight decay was disabled for the classifier to prevent the weights of earlier classes from decaying.
+    \item \textbf{Mamba-CL's own setup} uses the authors' code with AutoAugment \cite{cubuk2019autoaugment}, a batch size of 200 and the model from the final epoch. This code keeps one head per task, each trained in the same way as the shared head described above. Joining the heads at test time allows predictions across all classes without a task label. The authors' script initialises De-focus Mamba-Large \cite{taoLearning1DCausal} with ImageNet-21k weights and trains for 50 epochs per task. This study adapted their protocol to an ImageNet-pretrained Vim-small backbone and 40 epochs per task.
 \end{itemize}
-Both train for 40 epochs per task and start from the ImageNet-trained Vim-small, and every run trains task 1 itself. Accuracies can be compared within a setup, not between setups, because the two recipes differ in several parts at once.
+In both setups, each run started from the ImageNet-trained Vim-small and trained for 40 epochs per task, including the first task. Because several training conditions differed simultaneously, accuracies were compared only between methods evaluated within the same setup.
 
 \section{Baselines, Variants and Oracles}
 \label{sec:baselines}
 
-Because the sleep phase does not change the backbone, one HippoCortex run can be read out with several heads on the same backbone:
+Because sleep replay leaves the backbone unchanged, several heads can be evaluated on the same backbone within a single HippoCortex run:
 \begin{itemize}
     \item \textbf{Mamba-CL} (plain head): the training head, with no sleep.
-    \item \textbf{Sleep replay only}: sleep with traces that are never moved (``stale'' traces).
-    \item \textbf{Sleep + SDC-style}: sleep with trace means moved as in SDC \cite{yu2020sdc}. It was reimplemented for this thesis, with an untuned bandwidth of 0.25 times the median squared distance.
+    \item \textbf{Sleep replay only}: sleep with traces that remain unchanged after storage (``stale'' traces).
+    \item \textbf{Sleep + SDC-style}: sleep with trace means moved as in SDC \cite{yu2020sdc}. It was reimplemented for this thesis with a fixed bandwidth of 0.25 times the median squared distance, without tuning.
     \item \textbf{HippoCortex}: sleep with traces moved by the drift map.
 \end{itemize}
-Inf-SSM is run separately with the authors' code and settings, but from ImageNet weights like every other run; the authors start task 1 from their own fine-tuned checkpoint. To test sleep on another learner, it is also added, unchanged, to Inf-SSM on ImageNet-R, where the plain head is Inf-SSM's own.
+The separate Inf-SSM runs used the authors' code and settings with one change: training began from ImageNet weights, as in every other run, whereas the authors initialise task 1 from their own fine-tuned checkpoint. To test sleep on a second learner, the unchanged sleep phase was also added to Inf-SSM on ImageNet-R, where the plain head is Inf-SSM's own.
 
-As class-statistics baselines, nearest class mean (NCM) and FeCAM \cite{goswami2023fecam} heads are evaluated, both on a frozen ImageNet Vim-small and on the final backbone of the continually trained runs. The same sleep phase is also run on the frozen backbone, which shows how much of the gain needs a continually trained backbone at all.
+As class-statistics baselines, nearest class mean (NCM) and FeCAM \cite{goswami2023fecam} heads are evaluated, both on a frozen ImageNet Vim-small and on the final backbone of the continually trained runs. Evaluating the same sleep phase on a frozen backbone helps determine how much of the gain depends on continued backbone training.
 
-Two further references are included. The \textbf{SLCA-style head} replays from the mean and full covariance of each class, as in SLCA's classifier alignment \cite{zhang2023slca}, but without its logit normalisation; it was run on ImageNet-R over three seeds. \textbf{Joint training} learns all classes in one task with the same recipe and trainable weights as Mamba-CL, one seed per dataset (20 epochs on CIFAR-100, 40 on ImageNet-R).
+Two additional baselines were evaluated. The \textbf{SLCA-style head} sampled features using each class's mean and full covariance, following the classifier alignment procedure in SLCA \cite{zhang2023slca} without logit normalisation. This comparison used three seeds on ImageNet-R. \textbf{Joint training} used all classes in a single task with the same training protocol and trainable parameters as Mamba-CL. Each dataset used one seed, with 20 epochs on CIFAR-100 and 40 on ImageNet-R.
 
-To identify what limits replay, two \emph{oracles} are also used, which replay real features that a deployed system would not have:
+Two \emph{oracle} experiments examined the limits of replay using real features that would be unavailable after deployment:
 \begin{itemize}
-    \item \textbf{Real stored features:} replay the real training features of each class, as they were when its task ended. This shows what replay gives when nothing is lost by storing a trace, but drift is not corrected.
-    \item \textbf{Real current features:} replay the real features of all seen classes, recomputed with the current backbone. This shows what replay gives without drift.
+    \item \textbf{Real stored features:} replay the real training features of each class, as they were when its task ended. This comparison isolates the effect of feature drift without the information loss associated with trace compression.
+    \item \textbf{Real current features:} replay the real features of all seen classes, recomputed with the current backbone. This experiment measures replay performance when all features are aligned with the current backbone.
 \end{itemize}
-The oracles are reference points, not strict upper bounds: in Table~\ref{tab:orig} the head trained on real stored features ends below the head trained on traces.
+The oracles provide reference values rather than strict upper bounds. In Table~\ref{tab:orig}, the head trained on real stored features achieves lower final accuracy than the head trained on traces.
 
 \subsection{Selection Protocol for the Sleep Head}
-Ten variants of the sleep head were evaluated (Section~\ref{sec:res_heads}). To avoid selection on test data, 10\% of the training images were held out, and the heads were ranked by their accuracy on this held-out set after the last task, averaged over three seeds. The highest-ranked head, the drift map, is used everywhere else. The trace rank is a different choice: it was made earlier, with test results in view, and was checked on held-out training features only afterwards (Section~\ref{sec:res_trace_choice}).
+Ten variants of the sleep head were evaluated (Section~\ref{sec:res_heads}). To avoid selection on test data, 10\% of the training images were held out, and the heads were ranked by their accuracy on this held-out set after the last task, averaged over three seeds. The highest-ranked variant used the drift map and was selected for subsequent experiments. Trace rank was selected separately after the test results had been examined. Validation on held-out training features took place only after this choice (Section~\ref{sec:res_trace_choice}).
 
 \section{Evaluation}
 \label{sec:testing_strategy}
 
-The reported metrics are AA, AIA and FM (Equations~\ref{eq:metric_aa} to~\ref{eq:metric_fm}), and TIL, the final accuracy when the model only has to choose inside the true task. FM leaves out the newest task, so it does not penalise a head whose accuracy on that task drops. For this reason two more values are reported: \emph{New}, the final accuracy on the newest task, and \emph{Old}, the mean final accuracy on all earlier tasks. Main results are the mean and standard deviation over three seeds (0, 10 and 100), and heads are compared with a paired $t$-test over seeds. Three seeds give these tests little power, and the $p$-values in the text are not corrected for the number of tests, so a single value near 0.05 is weak evidence on its own. No comparison was fixed in advance, so all of them are exploratory. Section~\ref{sec:app_tests} therefore adds 95\% confidence intervals and a Holm correction \cite{holm1979simple}, and Section~\ref{sec:app_seeds} gives the result of every seed. Memory is measured as the total size of all stored traces in bytes. Some analyses in Chapter~\ref{chap:results} need the final backbone of a run. The final checkpoint of seed 100 in the main CIFAR-100 setting could not be saved, because the checkpoint storage was full, so those analyses use seeds 0 and 10.
+The evaluation reports AA, AIA and FM (Equations~\ref{eq:metric_aa} to~\ref{eq:metric_fm}), together with final TIL accuracy, which restricts predictions to classes within the correct task. FM excludes the newest task and therefore does not capture any decline in its accuracy. Two additional metrics address this limitation. \emph{New} denotes final accuracy on the newest task, and \emph{Old} denotes mean final accuracy across all earlier tasks. The main results are reported as means and standard deviations across three seeds (0, 10 and 100). Paired $t$-tests compare heads across seeds. With only three seeds and no adjustment for multiple comparisons in the main text, an isolated $p$-value near 0.05 provides limited evidence. All comparisons are exploratory because none was specified in advance. Section~\ref{sec:app_tests} therefore adds 95\% confidence intervals and a Holm correction \cite{holm1979simple}, and Section~\ref{sec:app_seeds} gives the result of every seed. Memory is measured as the total size of all stored traces in bytes. Some analyses in Chapter~\ref{chap:results} require the final backbone checkpoint. Insufficient storage prevented the final checkpoint for seed 100 from being saved in the main CIFAR-100 experiment, so these analyses use only seeds 0 and 10.
 
 \section{Software Design and Development}
 \label{sec:software}
@@ -202,11 +202,11 @@ The reported metrics are AA, AIA and FM (Equations~\ref{eq:metric_aa} to~\ref{eq
 This section details the software requirements, architecture, design decisions, development process, testing and risks of the project. The code is public.\footnote{\url{https://github.com/HasinthakaPiyumal/hippo-cortex}}
 
 \subsection{Requirements}
-Table~\ref{tab:requirements} lists the requirements. Some come from the project proposal of April 2026. Others were added later, when the experiments or the hardware showed that they were needed.
+Table~\ref{tab:requirements} lists the requirements from the April 2026 project proposal and those introduced later in response to experimental findings or hardware constraints.
 
 \begin{table}[!ht]
     \centering
-    \caption[Software requirements]{Software requirements, where each came from, and how it was checked. F: functional, N: non-functional.}
+    \caption[Software requirements]{Software requirements, their sources and verification methods. F: functional, N: non-functional.}
     \label{tab:requirements}
     \footnotesize
     \renewcommand{\arraystretch}{1.15}
@@ -214,66 +214,66 @@ Table~\ref{tab:requirements} lists the requirements. Some come from the project 
         \toprule
         \textbf{ID} & \textbf{Requirement} & \textbf{Source} & \textbf{Check} \\
         \midrule
-        F1 & Learn new classes and keep the old ones, task by task & Proposal & Accuracy and forgetting, Section~\ref{sec:res_results} \\
+        F1 & Learn new classes while retaining the ability to recognise earlier classes & Proposal & Accuracy and forgetting, Section~\ref{sec:res_results} \\
         F2 & Report AA, AIA, FM and TIL after every task & Proposal & Tests against hand-computed values \\
         F3 & Add sleep to a learner without changing its training head & Added when sleep replaced the first design & Test that the training head is identical before and after sleep \\
         F4 & Work with more than one base learner & Added for the plug-in study & Runs with Mamba-CL and Inf-SSM \\
-        F5 & Continue a stopped run & Added for Kaggle's 12-hour limit & Test that a restored sleep state gives the same next sleep \\
+        F5 & Resume an interrupted training run & Added for Kaggle's 12-hour limit & Test that restoring the saved state reproduces the next sleep phase \\
         \midrule
         N1 & Store no images or real features & Proposal & By design: a trace holds only class statistics \\
-        N2 & Small memory of fixed size per class & Proposal, per task; changed to per class & Test of the trace size; 27.7\,KB per class \\
+        N2 & Fixed, compact storage per class & Proposal, per task; changed to per class & Test of the trace size; 27.7\,KB per class \\
         N3 & Sleep time is negligible relative to awake training time & Added with the sleep phase & 3 to 4 seconds per task for one head \\
-        N4 & Runs can be repeated & Added with the baselines & Fixed seeds, pinned library versions, settings stored with each run \\
+        N4 & Reproducible experimental runs & Added with the baselines & Fixed seeds, pinned library versions, settings stored with each run \\
         N5 & Under 50\,ms per image on a robot's computer & Proposal & Not tested (Section~\ref{sec:scope}) \\
         \bottomrule
     \end{tabular}
 \end{table}
 
 \subsection{Software Architecture}
-Figure~\ref{fig:software} shows the main parts. The two baselines keep their own training programs, referred to here as harnesses. All of HippoCortex sits behind one class, \code{SleepPhase}, which knows nothing about images, backbones or optimisers. A harness calls it at three points:
+Figure~\ref{fig:software} shows the software architecture. Each baseline retains its own training program, referred to as a harness. A single class, \code{SleepPhase}, implements HippoCortex independently of the image data, backbone architecture and optimiser. A harness calls it at three points:
 \begin{itemize}
-    \item \textbf{After a task}, it passes the task's features from before and after training, the labels, and the training head. \code{SleepPhase} moves the old traces, stores the new ones, and trains its own head copies.
-    \item \textbf{At test time}, it passes features and gets class scores back.
-    \item \textbf{At a checkpoint}, it asks for the full state, including the random number generator, and can load it again.
+    \item \textbf{After each task}, the harness supplies features extracted before and after training, class labels and the training head. \code{SleepPhase} updates existing traces, stores new traces and trains separate copies of the head.
+    \item \textbf{At test time}, the harness passes features to \code{SleepPhase} and receives class scores.
+    \item \textbf{At each checkpoint}, the harness saves the complete sleep state, including the state of the random number generator, for later restoration.
 \end{itemize}
-Because the interface uses only features, labels and a linear head, adding sleep to Inf-SSM needed no change to the sleep code. One \code{SleepPhase} can also hold several head copies, so one training run compares several methods on the same backbone.
+The interface requires only features, labels and a linear head, so integrating Inf-SSM required no changes to the sleep code. A single \code{SleepPhase} instance can maintain multiple head copies for comparison on the same backbone within one run.
 
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter03/figures/software.tex}
-    \caption[Software architecture]{Software architecture. Blue: the training programs of the two baselines. Orange: the part this project adds. Grey: the notebooks that start the runs and the services that store results. The dashed frame groups the two harnesses: each of them calls the sleep phase and uses both services.}
+    \caption[Software architecture]{Software architecture. Blue denotes the baseline training programs, orange denotes the HippoCortex components and grey denotes the notebooks and storage services. Both training harnesses inside the dashed frame invoke the sleep phase and use both services.}
     \label{fig:software}
 \end{figure}
 
 \subsection{Design Decisions}
-Three decisions shaped the final code. The first was to store class traces instead of training a generator network. The original design used a conditional VAE to replay old features, but it underperformed the baseline without replay (Section~\ref{sec:res_trace_choice}). Stored class statistics replaced it, and they need no training.
+Three decisions shaped the final code. The first was to store class traces instead of training a generator network. The original design used a conditional VAE to replay old features, but it underperformed the baseline without replay (Section~\ref{sec:res_trace_choice}). Class statistics replaced the generator and required no training.
 
-The second was to run sleep inside the baselines' code. A separate trainer was written first, but its augmentation and schedule differed from the baselines', so its results could not be compared with theirs directly. From the end of November 2026 HippoCortex ran inside the baseline harness. The earlier trainer is still in the repository, but the main results do not use it.
+The second decision was to integrate sleep replay into the baseline training programs. The initial standalone trainer used a different augmentation policy and training schedule from the baselines, preventing direct comparison. From late November 2026, HippoCortex ran within the baseline harness. The repository retains the earlier trainer, but the main experiments used the integrated implementation.
 
-Finally, sleep trains a copy of the head and leaves the training head unmodified. This keeps the base learner's result and the HippoCortex result in the same run, at the cost of one extra linear layer in memory.
+Finally, sleep trains a copy of the head and leaves the training head unmodified. This design allows both methods to be evaluated in a single run at the memory cost of one additional linear layer.
 
 \subsection{Development Process}
-Work was planned as cards on a shared Notion board, each with an owner, a priority and a due date. Most code was written on feature branches and joined through GitHub pull requests: 54 were merged between May and December 2026, and five were closed without merging. The training runs log their settings and results to Weights \& Biases, so a result in Chapter~\ref{chap:results} can be traced back to its run. Appendix~\ref{app:contributions} details the contributions of each member.
+The team tracked work on a shared Notion board, assigning each task an owner, a priority and a due date. Most development took place on feature branches. Between May and December 2026, 55 GitHub pull requests were merged and five were closed without merging. The training runs log their settings and results to Weights \& Biases, so a result in Chapter~\ref{chap:results} can be traced back to its run. Appendix~\ref{app:contributions} details the contributions of each member.
 
-The plan changed more than once. The benchmark work finished about three months later than the proposal said. Two large pieces of it were not in the proposal: moving both baselines to a common backbone, and replacing the first design after it failed.
+Benchmarking finished approximately three months later than planned. Two substantial tasks fell outside the original proposal. Both baselines had to be adapted to a common backbone, and the initial replay design had to be replaced after it underperformed the baseline.
 
 \subsection{Software Testing}
-The code has 515 automated tests, written with \code{pytest}. On the GitHub server, which has no GPU, 508 pass and 7 are skipped: 4 need a GPU and 3 need the CIFAR-100 images. There are two kinds:
+The test suite comprises 515 automated tests written with \code{pytest}. On the GitHub runner, 508 tests pass and seven are skipped because four require a GPU and three require CIFAR-100 images. The suite has two parts:
 \begin{itemize}
-    \item \textbf{Unit tests} check one part at a time. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase only trains rows of classes already seen, and that the metric code matches hand-computed values.
-    \item \textbf{Integration tests} run the harnesses with a very small Vision Mamba and random images. They check that sleep leaves the training head unchanged, that a saved checkpoint loads back exactly, and that the settings in the final notebooks give the intended runs.
+    \item \textbf{Unit tests} verify that a full-rank trace reproduces the class mean and covariance and that the drift map recovers a known linear transformation and updates both statistics. They also check that sleep training updates only the rows of previously encountered classes and that the reported metrics agree with manual calculations.
+    \item \textbf{Integration tests} run the training harnesses with a small Vision Mamba model and random images. They verify that sleep preserves the training head, that checkpoints restore the saved state exactly and that the final notebook configurations launch the intended experiments.
 \end{itemize}
 
-The tests cover 95\% of the \code{hippocortex} package, counting lines and branches, and 98\% of the sleep module. The Inf-SSM harness folder has 68\%, because its full training loop, data download and GPU code are exercised only by real runs. The original Mamba-CL training program is unit tested only in parts, such as its null-space optimiser; as a whole it was checked by comparing its results with the published ones.
+The tests cover 95\% of the \code{hippocortex} package, counting lines and branches, and 98\% of the sleep module. Coverage is 68\% for the Inf-SSM harness because only full experimental runs exercise the full training loop, data downloads and GPU code. Unit tests cover selected components of the original Mamba-CL training program, including the null-space optimiser. The full program was evaluated by comparing reproduced results with published values.
 
-For most of the project no server ran the tests automatically. A GitHub Actions workflow that runs them on every pull request was added only at the end, in December 2026.
+For most of the project, there was no server-side automation of the tests. In December 2026, the team added a GitHub Actions workflow to run them automatically on every pull request.
 
 \subsection{Risks}
-Table~\ref{tab:risks} summarises the main risks that occurred and how they were mitigated.
+Table~\ref{tab:risks} summarises the problems encountered during development and the measures taken to address them.
 
 \begin{table}[H]
     \centering
-    \caption[Main risks and their mitigation]{Main risks that occurred and how they were mitigated.}
+    \caption[Project risks and mitigation measures]{Project risks and mitigation measures.}
     \label{tab:risks}
     \footnotesize
     \renewcommand{\arraystretch}{1.15}
@@ -281,10 +281,10 @@ Table~\ref{tab:risks} summarises the main risks that occurred and how they were 
         \toprule
         \textbf{Problem} & \textbf{Response} \\
         \midrule
-        The first method did not work & Tested memory formats on a frozen backbone, which takes far less time than full training, and changed the design \\
-        GPU sessions end at 12\,h & Checkpoints after every task and during long tasks, with resume \\
+        The initial replay method underperformed the baseline & Compared memory representations on a frozen backbone to reduce training time and revised the replay design \\
+        GPU sessions end at 12\,h & Saved checkpoints after every task and during long tasks to allow training to resume \\
         Checkpoint storage became full & Fewer uploads per run; one final checkpoint was lost, so some analyses use two seeds (Section~\ref{sec:testing_strategy}) \\
-        Baseline results are hard to compare & Both baselines run on the same backbone in Inf-SSM's setup; Mamba-CL also in its own \\
+        Baseline results are hard to compare & Evaluated both baselines on the same backbone under the Inf-SSM setup and also evaluated Mamba-CL under its own setup \\
         No robot was available & The work was limited to image benchmarks; the memory limits were kept as requirements \\
         \bottomrule
     \end{tabular}
@@ -293,7 +293,7 @@ Table~\ref{tab:risks} summarises the main risks that occurred and how they were 
 \section{Hyperparameters}
 \label{sec:hyperparams}
 
-Table~\ref{tab:hyperparams} lists the main settings. The optimiser settings, the null-space threshold and Inf-SSM's $\lambda$ belong to the base learners. The trace rank, the sleep settings and the drift map ridge belong to HippoCortex, which uses the same values on every dataset and with both learners. The rank was chosen on a frozen backbone (Section~\ref{sec:res_trace_choice}). The sleep settings kept their first values: on the same frozen features, three other choices of sample count, steps and learning rate, tried with diagonal traces, ended 0.4 to 0.9 points lower.
+Table~\ref{tab:hyperparams} lists the main settings. The base learners determine the optimiser settings, the null-space threshold and the Inf-SSM regularisation parameter $\lambda$. HippoCortex uses the same trace rank, sleep settings and drift regularisation parameter across datasets and learners. The rank was chosen on a frozen backbone (Section~\ref{sec:res_trace_choice}). The initial sleep settings were retained. On the same frozen features with diagonal traces, three alternative combinations of sample count, training steps and learning rate reduced final accuracy by 0.4 to 0.9 percentage points.
 
 \begin{table}[ht]
     \centering
@@ -307,7 +307,7 @@ Table~\ref{tab:hyperparams} lists the main settings. The optimiser settings, the
         Backbone & Vim-small, ImageNet weights, feature size 384 \\
         Epochs per task & 40; best epoch kept in Inf-SSM's setup, last epoch in Mamba-CL's \\
         Optimiser (Mamba-CL learner) & Adam, learning rate $2\times10^{-4}$ ($50\times$ for the head); batch 128 in Inf-SSM's setup, 200 in Mamba-CL's \\
-        Null-space threshold $\eta$ & 0.90 for ImageNet-R in 10 tasks, 0.95 otherwise, as Mamba-CL does \\
+        Null-space threshold $\eta$ & 0.90 for the 10-task ImageNet-R experiments and 0.95 otherwise, following Mamba-CL \\
         Optimiser (Inf-SSM learner) & AdamW \cite{loshchilov2019adamw}, weight decay 0.1, batch 128, the authors' settings \\
         Inf-SSM learning rate & $10^{-5}$ on CIFAR-100, $5\times10^{-4}$ on ImageNet-R \\
         Inf-SSM $\lambda$ & $3\times10^{4}$ on CIFAR-100, $2.5\times10^{5}$ on ImageNet-R \\
@@ -323,4 +323,4 @@ Table~\ref{tab:hyperparams} lists the main settings. The optimiser settings, the
 \section{Chapter Summary}
 \label{sec:methodology_summary}
 
-HippoCortex keeps the base learner's training unchanged and adds three small steps after each task: move the old class traces with an affine drift map, add traces for the new classes, and retrain a copy of the head on features drawn from all traces. Section~\ref{sec:res_results} compares it with the base learner and simpler sleep versions.
+After each task, HippoCortex updates existing traces with an affine drift map, stores traces for new classes and retrains a copy of the head on features sampled from all traces. The base learner's training procedure remains unchanged. Section~\ref{sec:res_results} compares HippoCortex with the base learner and simpler replay variants.

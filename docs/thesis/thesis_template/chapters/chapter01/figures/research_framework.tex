@@ -3,7 +3,7 @@
 \node[c=dgblue] (a) at (0,0)    {\dgicon[.7]{dgblue}{sun}\\[5pt]{\dgtitle 1. Awake}\\[4pt]Learn the classes of the new task};
 \node[c=dgorange] (d) at (3.82,0)  {\dgicon[.7]{dgorange}{route}\\[5pt]{\dgtitle 2. Move}\\[4pt]Update old traces with the drift map};
 \node[c=dgorange] (s) at (7.64,0)  {\dgicon[.7]{dgorange}{database}\\[5pt]{\dgtitle 3. Save}\\[4pt]Store one trace per new class};
-\node[c=dgorange] (r) at (11.46,0) {\dgicon[.7]{dgorange}{moon}\\[5pt]{\dgtitle 4. Sleep}\\[4pt]Replay traces into a classifier copy};
+\node[c=dgorange] (r) at (11.46,0) {\dgicon[.7]{dgorange}{moon}\\[5pt]{\dgtitle 4. Sleep}\\[4pt]Retrain a classifier copy by replay};
 \draw[dgarr] (a)--(d); \draw[dgarr] (d)--(s); \draw[dgarr] (s)--(r);
 \draw[dgarr] (r.north) -- ++(0,.6) -| (a.north);
 \node[dglab, fill=white] at (5.73,1.975) {next task};

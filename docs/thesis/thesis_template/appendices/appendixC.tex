@@ -3,9 +3,9 @@
 \chapter{Individual Contributions}
 \label{app:contributions}
 
-Table~\ref{tab:contributions} lists what each member built. It was compiled from the commits and pull requests of the project repository\footnote{\url{https://github.com/HasinthakaPiyumal/hippo-cortex}} and from the group's task board.
+Table~\ref{tab:contributions} summarises each team member's contributions, based on commits and pull requests in the project repository\footnote{\url{https://github.com/HasinthakaPiyumal/hippo-cortex}} and records from the team's task board.
 
-The code has two parts. The first is the original HippoCortex framework: a trainer with a Mamba backbone, a null-space projector, and a generator that replays old classes. The second is the sleep phase, which runs inside the training code of the two baselines. The results in Chapter~\ref{chap:results} come from the second part, except the comparison of memory formats in Section~\ref{sec:res_trace_choice}, which also uses the generator and the statistics buffer of the first.
+The codebase comprises two components. The original HippoCortex framework includes a trainer with a Mamba backbone, a null-space projector and a generator for replaying earlier classes. The second component implements sleep replay within both baseline training programs. The results in Chapter~\ref{chap:results} use this second component, except for the memory comparison in Section~\ref{sec:res_trace_choice}, which also uses the original generator and statistics buffer.
 
 \begin{table}[H]
     \centering
@@ -18,16 +18,16 @@ The code has two parts. The first is the original HippoCortex framework: a train
         \textbf{Member} & \textbf{Work} \\
         \midrule
         Hasinthaka Piyumal \newline SE/2021/036 &
-        Project structure, configuration, dataset download and training skeleton. Ports of Inf-SSM and Mamba-CL to Vim-small, with checkpointing and resume. ImageNet-R loader. Consolidation phase of the framework. Sleep phase: class traces, drift map, head variants and oracles. Kaggle notebooks, the training runs and the analysis of their results. Thesis text and figures. \\
+        Project structure, configuration, dataset download and training skeleton. Adaptation of Inf-SSM and Mamba-CL to Vim-small, including checkpointing and training resumption. ImageNet-R loader. Consolidation phase of the framework. Sleep phase: class traces, drift map, head variants and oracles. Kaggle notebooks, training runs and analysis of experimental results. Thesis text and figures. \\
         \midrule
         Praveen Dedigama \newline SE/2021/031 &
-        Mamba backbone wrapper with hidden-state extraction. Null-space projector with its update based on singular value decomposition (SVD), and later the per-parameter projection in the framework trainer. De-focus Mamba backbone and the joint training phase. Replay through the shared head by distilling old outputs. A first version of the weight-aligning baseline. \\
+        Mamba backbone wrapper with hidden-state extraction. Null-space projector with an update based on singular value decomposition (SVD), followed by per-parameter projection in the framework trainer. De-focus Mamba backbone and the joint training phase. Replay through the shared head by distilling old outputs. A first version of the weight-aligning baseline. \\
         \midrule
         Induwara Mihisara \newline SE/2021/025 &
-        Split-CIFAR100 data loader. Statistics buffer that stores the mean and variance of old features. Generator that replays old features (CVAE), with its tests. Hardening of the null-space projector and its multi-task tests. \\
+        Split-CIFAR100 data loader. Statistics buffer for the mean and variance of earlier features, a conditional variational autoencoder (CVAE) for replaying those features and associated generator tests. Hardening of the null-space projector and its multi-task tests. \\
         \midrule
         Thagya Kavindi \newline SE/2021/062 &
-        Continual learning metrics module and memory tracker. Fine-tuning baseline runner. Evaluation script that reads the baseline runs from logs and from Weights \& Biases and builds the comparison table. Weights \& Biases logging with resume for the framework trainer. \\
+        Continual learning metrics module and memory tracker. Fine-tuning baseline runner. Evaluation script for compiling the comparison table from baseline logs and Weights \& Biases records. Integration of Weights \& Biases logging with support for resuming runs in the framework trainer. \\
         \bottomrule
     \end{tabular}
 \end{table}
