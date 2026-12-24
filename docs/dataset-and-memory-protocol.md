@@ -104,3 +104,58 @@ and includes per-class manifest counts and the memory sweep.
 Synthetic mode writes its CIFAR mapping only inside a temporary directory.
 Local mode reads existing mappings without replacing them. A skipped mapping
 does not fail the command. Any failed check produces a nonzero exit code.
+
+## Interpreting replay and split diagnostics
+
+The radius ratio measures how far generated samples lie from the nearest
+source cluster. Compute the Euclidean distance to each of the two original
+class means, retain the smaller distance for each point and average. Divide
+the generated average by the source average. A value above one indicates
+greater dispersion around the original centers. A value near one can still
+hide a missing cluster, so review mean L2 and variance ratio alongside it.
+
+Read the Markdown memory table by row. Each row adds ten classes and one
+task. Buffer + CVAE includes the shared generator once. For PPCA, compare
+payload for compact storage and backing bytes for retained tensor storage.
+The covariance check separately verifies marginal variances at rank 16 and
+the complete covariance at full rank on a correlated 24-dimensional fixture.
+
+The ImageNet-R label check uses sample IDs to expose incorrect split filtering
+or class remapping. The 257-image rounding fixture should yield 184 training,
+21 validation and 52 test images. These fixtures also run in local mode.
+
+Choose an unsigned 64-bit seed and distinct Markdown and JSON filenames in
+existing directories. Existing report files are replaced on a successful
+export. Argument errors exit with code 2 before any report is written.
+
+## Comparing dataset runs
+
+Compare the train and validation manifest fingerprints separately. These
+SHA-256 values cover ordered file text after newline normalization. A change
+in line order affects the result even when membership stays the same.
+The seed-zero index fingerprint covers the ordered train, validation and test
+index arrays encoded as compact JSON with sorted keys. Identical index hashes
+only imply the same image assignment when the sorted input paths also match.
+
+The manifest lookup check builds an in-memory file index. The pixel checks use
+a constant RGB patch for CIFAR and a seeded non-square image for ImageNet-R.
+They exercise preprocessing without reading research images. For Caltech,
+the audit compares the combined task indices with every retained image index
+to catch omissions and duplicate assignments within a class.
+
+## Projection and replay regression checks
+
+| Fixture | What a failure can reveal |
+|---|---|
+| Projection geometry | A protected component survives, a free direction changes, or applying the projection twice changes the result. |
+| Projector rank | Zero input consumes rank, weak directions survive the 99% cutoff, or new updates displace the first two protected axes after saturation. |
+| Projection inputs | Projecting a transposed gradient changes its values in place, loses precision or accepts the wrong feature width. |
+| Trace transport | The transformed mean or full-rank covariance differs from directly mapping the samples and adding the specified noise covariance. |
+| Trace relocation | Scaling the covariance misses the residual diagonal or alters a second class. |
+| PPCA sampling | Drawing samples consumes the global CPU random stream or resetting the supplied generator fails to reproduce the batch. |
+| CVAE gradients | A parameter has missing or nonfinite gradients, or an unused task embedding receives an update signal. |
+
+These checks create fresh CPU objects. The backward pass uses a small random
+batch without an optimizer step. No checkpoint, training data or experiment
+configuration is required. The transport comparison uses full rank to isolate
+the affine calculation from approximation error.

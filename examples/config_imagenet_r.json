@@ -1,0 +1,1 @@
+{"method":"ImageNet-R","description":"Evaluation protocol for ImageNet-R dataset","dataset":"imagenet_r","num_tasks":10,"classes_per_task":20,"evaluation_protocol":"class_il","num_seeds":3,"seeds":[0,10,100],"metrics":["AA","AIA","FM","BWT"],"result_format":"lower_triangular_fraction"}

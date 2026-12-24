@@ -1,0 +1,29 @@
+{
+  "matrix": [
+    [0.90, null, null, null, null],
+    [0.80, 0.70, null, null, null],
+    [0.60, 0.65, 0.85, null, null],
+    [0.55, 0.60, 0.75, 0.88, null],
+    [0.50, 0.55, 0.70, 0.80, 0.92]
+  ],
+  "metadata": {
+    "method": "example_method",
+    "seed": 0,
+    "num_tasks": 5,
+    "dataset": "split_cifar100",
+    "evaluation_protocol": "class_il",
+    "description": "Example result matrix with lower-triangular structure"
+  },
+  "memory": {
+    "peak_gpu_mb": 2048.5,
+    "peak_cpu_rss_mb": 4096.0,
+    "swr_buffer_mb": 0.5
+  },
+  "computed_metrics": {
+    "AA": [0.90, 0.75, 0.70, 0.695, 0.674],
+    "AIA": [0.90, 0.825, 0.783, 0.769, 0.755],
+    "FM": [0.0, 0.1, 0.175, 0.188, 0.208],
+    "BWT": null,
+    "TIL": null
+  }
+}

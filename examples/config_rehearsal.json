@@ -1,0 +1,1 @@
+{"method":"Rehearsal","description":"Replay-based continual learning","dataset":"split_cifar100","num_tasks":10,"classes_per_task":10,"evaluation_protocol":"class_il","num_seeds":3,"seeds":[0,10,100],"memory_budget_percent":10,"metrics":["AA","AIA","FM","BWT"],"result_format":"lower_triangular_fraction"}

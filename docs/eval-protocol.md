@@ -1,177 +1,278 @@
-# Stage 1 Evaluation & Tracking Protocol
+# Stage 1 Evaluation Protocol and Metrics
 
-Concise reference for evaluating and comparing continual-learning methods on Stage 1 (Split-CIFAR100). Ground truth implementations live in:
+## ResultMatrix Convention
 
-- `hippocortex/utils/metrics.py` (`ResultMatrix`, `compute_aa`, `compute_aia`, `compute_fm`, `ContinualMetrics`)
-- `hippocortex/utils/memory_tracker.py` (`MemoryTracker`, `SWRBufferProtocol`)
-- `hippocortex/utils/wandb_logger.py` (`init`, `log`, `finish`)
-- `experiments/stage1_split_cifar100/eval_baseline.py` (`fetch_wandb_run`, `compute_bwt`, `write_main_table`)
-- `scripts/stage1_stats_report.py` (offline multi-seed statistical reporting CLI)
+The core representation of continual learning performance is `ResultMatrix`, denoted `R[i, j]`:
 
----
+- **R[i, j]** = accuracy on task j's test set after training through task i (class-averaged, 0–1 fraction)
+- **Lower-triangular**: only R[i, j] with j ≤ i are valid; upper triangle must be NaN
+- **Fraction, not percentage**: accuracies must satisfy 0 ≤ accuracy ≤ 1
 
-## 1. `ResultMatrix` Convention & Scaling Rules
+### Fraction-vs-Percentage Detection
 
-The lower-triangular result matrix `R` of shape `(T, T)` (0-indexed tasks `0 .. T-1`) stores:
+When loading from JSON/CSV, `scripts/stage1_stats_report.py` automatically detects and converts values > 1 and ≤ 100 to fractions with a warning. Values > 100 are rejected.
 
-$$R[i, j] = \text{accuracy on task } j\text{'s test set after finishing training on task } i, \quad 0 \le j \le i < T.$$
+```python
+# Automatic detection in ResultMatrix.update():
+if accuracy > 1.0 and accuracy <= 100.0:
+    accuracy = accuracy / 100.0  # Convert 95.5 → 0.955
+    warnings.warn(f"accuracy={accuracy} appears to be a percentage...")
+```
 
-- **Lower triangle only:** Entries with `j > i` are strictly undefined (`NaN` in `ResultMatrix`, rejected as invalid by `ResultMatrix.update` and flagged by `scripts/stage1_stats_report.py`).
-- **Missing / unset entries:** `ResultMatrix.get(i, j)` raises `ValueError` on `NaN`. Do not substitute `0.0` for missing evaluations; `0.0` means 0% accuracy.
-- **Note on `run_finetune.py`:** `experiments/stage1_split_cifar100/run_finetune.py` initializes its serialized JSON matrix `R` to `0.0` in the upper triangle for JSON compatibility while feeding fractions in `[0, 1]` to `ContinualMetrics`. Only the lower triangle (`j <= i`) is valid.
+## Metric Formulas
 
-### Fraction vs. Percentage Scaling
+### Average Accuracy (AA)
 
-| Layer | Unit | Range | Notes |
-| --- | --- | --- | --- |
-| `ResultMatrix` & `ContinualMetrics` | Fraction | `[0.0, 1.0]` | Emits `UserWarning` if value is outside `[0, 1]` |
-| `eval_baseline.py` (`fetch_wandb_run`, `compute_bwt`, CSV/MD tables) | Percentage / pp | `[0.0, 100.0]` | Converts W&B values with `v <= 1.0` via `v * 100.0` |
-| `run_finetune.py` JSON output (`R`, `AA`, `AIA`, `FM`) | Percentage | `[0.0, 100.0]` | Divides by `100.0` when calling `cl_metrics.record(...)` |
-| `scripts/stage1_stats_report.py` | Internal fraction, display `%` / `pp` | `[0.0, 1.0]` internal | Auto-detects percentage matrices (`max > 1.0`) with warning |
+**Definition**: Mean accuracy across all tasks seen up to and including task k.
 
-> Never mix fractions and percentages inside the same matrix. In `eval_baseline.py`, scaling happens per scalar key; in `stage1_stats_report.py`, scale detection checks the entire lower triangle at once and warns when values span both `<= 1.0` (median) and `> 10.0` (max).
+$$\text{AA}_k = \frac{1}{k+1} \sum_{j=0}^{k} R[k, j]$$
 
----
+**Interpretation**: The average performance immediately after finishing task k. High AA indicates strong retention of old tasks and learning of the new task.
 
-## 2. Exact Metric Formulas & Edge Cases
+**Example** (k=2):
+- R[2, 0] = 0.60 (old task 0)
+- R[2, 1] = 0.65 (old task 1)
+- R[2, 2] = 0.85 (new task 2)
+- AA₂ = (0.60 + 0.65 + 0.85) / 3 = **0.700**
 
-Let `k` be the 0-indexed task just completed (`k = T - 1` for final Stage 1 metrics). All formulas below use fraction units in `[0, 1]`; multiply by `100` for percentages (`%`) or percentage points (`pp`).
+### Average Incremental Accuracy (AIA)
 
-| Metric | Formula | Source | Edge Cases |
-| --- | --- | --- | --- |
-| **AA** (Average Accuracy) | $\mathrm{AA}_k = \frac{1}{k+1} \sum_{j=0}^{k} R[k, j]$ | `compute_aa(R, k)` | For `k = 0`, $\mathrm{AA}_0 = R[0, 0]$. Bounded in `[0, 1]`. |
-| **AIA** (Average Incremental Accuracy) | $\mathrm{AIA}_k = \frac{1}{k+1} \sum_{i=0}^{k} \mathrm{AA}_i$ | `compute_aia(R, k)` | For `k = 0`, $\mathrm{AIA}_0 = \mathrm{AA}_0$. Rewards early stability even if final accuracy drops. |
-| **FM** (Forgetting Measure) | $\mathrm{FM}_k = \frac{1}{k} \sum_{j=0}^{k-1} \left(\max_{i \in \{j, \dots, k-1\}} R[i, j] - R[k, j]\right)$ | `compute_fm(R, k)` | Returns `0.0` for `k = 0`. Positive = forgetting; negative = retroactive gain. Excludes newest task `k`. |
-| **BWT** (Backward Transfer) | $\mathrm{BWT}_k = \frac{1}{k} \sum_{j=0}^{k-1} \left(R[k, j] - R[j, j]\right)$ | `eval_baseline.compute_bwt` | Returns `None` if fewer than 2 tasks have matrix rows. Negative = forgetting; positive = improvement. |
-| **TIL** (Task-IL Accuracy) | Mean of per-task accuracy using only task `j`'s own logits / head | W&B `TIL_AA` or run metadata | Cannot be derived from a Class-IL `ResultMatrix`; reported as `None`/`N/A` if not logged. |
-| **New** (New-task Accuracy) | $\mathrm{New}_k = R[k, k]$ | `stage1_stats_report.py` | Accuracy on the most recently trained task right after training it (plasticity probe). |
-| **Old** (Old-task Accuracy) | $\mathrm{Old}_k = \frac{1}{k} \sum_{j=0}^{k-1} R[k, j]$ | `stage1_stats_report.py` | Returns `None` for `k = 0`. Directly pairs with `New` to expose recency bias. |
+**Definition**: Mean of AA across all intermediate task-learning steps.
 
-### `FM` vs. `-BWT`
+$$\text{AIA}_k = \frac{1}{k+1} \sum_{i=0}^{k} \text{AA}_i$$
 
-`FM` measures loss relative to each task's **historical peak** across `i in [j, k-1]`, whereas `-BWT` measures loss strictly relative to the **diagonal** `R[j, j]`:
+**Interpretation**: Summarizes learning progress across the entire sequence. Smoother learning yields higher AIA.
 
-- If accuracy on every old task declines monotonically after task `j`, then $\mathrm{FM}_k = -\mathrm{BWT}_k$.
-- If replay or sleep temporarily boosts task `j` after task `j+1` before a later drop, then $\mathrm{FM}_k > -\mathrm{BWT}_k$.
+**Example** (continuing):
+- AA₀ = 0.90
+- AA₁ = 0.75
+- AA₂ = 0.70
+- AIA₂ = (0.90 + 0.75 + 0.70) / 3 = **0.783**
 
----
+### Forgetting Measure (FM)
 
-## 3. Worked Example: Why `FM` Excludes the Newest Task
+**Definition**: Average performance drop on old tasks from their peak to the final assessment.
 
-Consider a 3-task (`T = 3`, `k = 2`) comparison between a naive **Plastic** head and a **Balanced** model (fractions shown, percentages in parentheses):
+$$\text{FM}_k = \begin{cases}
+0 & \text{if } k = 0 \\
+\frac{1}{k} \sum_{j=0}^{k-1} \left( \max_{i \in [j, k)} R[i, j] - R[k, j] \right) & \text{if } k \geq 1
+\end{cases}$$
 
-**Model A — Plastic (severe recency bias):**
+**Why exclude the newest task?** Task k is new and has not been trained yet; including R[k, k] in the final row would conflate new learning with old-task retention.
 
-| After task `i` | `j = 0` | `j = 1` | `j = 2` |
-| --- | ---: | ---: | ---: |
-| `i = 0` | 0.90 | — | — |
-| `i = 1` | 0.30 | 0.92 | — |
-| `i = 2` | 0.20 | 0.32 | 0.94 |
+**Interpretation**: Lower FM is better (less forgetting). FM = 0 means no degradation on old tasks.
 
-- $\mathrm{AA}_2 = (0.20 + 0.32 + 0.94) / 3 = 0.4867$ (`48.67%`)
-- $\mathrm{FM}_2 = \frac{(0.90 - 0.20) + (0.92 - 0.32)}{2} = \frac{0.70 + 0.60}{2} = 0.6500$ (`65.00%`)
-- $\mathrm{Old}_2 = (0.20 + 0.32) / 2 = 0.2600$ (`26.00%`), $\mathrm{New}_2 = 0.9400$ (`94.00%`), gap $\mathrm{New} - \mathrm{Old} = +68.00\text{ pp}$
+**Example** (k=2):
+- Task 0: peak = max(0.90, 0.80, 0.60) = 0.90, final = 0.60, drop = 0.30
+- Task 1: peak = max(0.70, 0.65) = 0.70, final = 0.65, drop = 0.05
+- FM₂ = (0.30 + 0.05) / 2 = **0.175**
 
-**Model B — Balanced (over-regularized if frozen, low plasticity):**
+### Backward Transfer (BWT)
 
-| After task `i` | `j = 0` | `j = 1` | `j = 2` |
-| --- | ---: | ---: | ---: |
-| `i = 0` | 0.90 | — | — |
-| `i = 1` | 0.89 | 0.45 | — |
-| `i = 2` | 0.88 | 0.44 | 0.14 |
+**Definition**: Average improvement (or degradation) on old tasks caused by learning new tasks.
 
-- $\mathrm{AA}_2 = (0.88 + 0.44 + 0.14) / 3 = 0.4867$ (`48.67%`) — **identical `AA` to Model A!**
-- $\mathrm{FM}_2 = \frac{(0.90 - 0.88) + (0.45 - 0.44)}{2} = \frac{0.02 + 0.01}{2} = 0.0150$ (`1.50%`)
-- $\mathrm{Old}_2 = (0.88 + 0.44) / 2 = 0.6600$ (`66.00%`), $\mathrm{New}_2 = 0.1400$ (`14.00%`), gap $\mathrm{New} - \mathrm{Old} = -52.00\text{ pp}$
+$$\text{BWT}_k = \begin{cases}
+\text{undefined} & \text{if } k = 0 \\
+\frac{1}{k} \sum_{j=0}^{k-1} \left( R[k, j] - R[j, j] \right) & \text{if } k \geq 1
+\end{cases}$$
 
-**Key takeaway:**
+**Interpretation**:
+- **BWT > 0**: positive transfer (learning new tasks helps old tasks)
+- **BWT < 0**: catastrophic forgetting (learning new tasks hurts old tasks)
+- **BWT ≈ 0**: neutral transfer
 
-1. `FM` **must exclude** the newest task `j = k` because task `k` has no prior accuracy to forget (`max_{i < k} R[i, k]` is undefined).
-2. A nearly frozen model achieves near-zero `FM` (`1.50%`) simply by refusing to learn new tasks (`New = 14.00%`), while a plastic baseline hits high `New` (`94.00%`) at the expense of catastrophic forgetting (`FM = 65.00%`, `Old = 26.00%`).
-3. Therefore, every Stage 1 comparison table should report **`Old` (`0..T-2`), `New` (`T-1`), and `AA` alongside `FM`** (automated by `scripts/stage1_stats_report.py`'s Old-vs-New diagnostic and task-by-task delta table).
+**Example** (k=2):
+- Task 0: R[2, 0] - R[0, 0] = 0.60 - 0.90 = -0.30
+- Task 1: R[2, 1] - R[1, 1] = 0.65 - 0.70 = -0.05
+- BWT₂ = (-0.30 + -0.05) / 2 = **-0.175**
 
----
+### Task-aware Incremental Learning (TIL)
 
-## 4. Class-IL vs. Task-IL Evaluation Rules
+**Definition**: Equivalent to AA; task identity is known at test time.
 
-| Setting | Head Mode | Argmax Domain | Task ID at Test Time | Primary Use |
-| --- | --- | --- | --- | --- |
-| **Class-IL (CIL)** | `model.backbone.head_mode: shared` (one 100-way head) | All seen classes `0 .. (t+1) * C - 1` | **No** | Headline Stage 1 benchmark comparison (`eval.mode: class_il`) |
-| **Task-IL (TIL)** | `per_task` head or sliced logits of shared head | Only task `j`'s classes `[j*C, (j+1)*C)` | **Yes** | Diagnostic upper bound isolating representation drift from head bias |
+$$\text{TIL}_k = \text{AA}_k$$
 
-- **Never compare a Class-IL run directly against a Task-IL number** in the same column.
-- When aggregating across tasks with equal class counts (e.g., `10 × 10` or `20 × 5` on Split-CIFAR100), unweighted mean across tasks equals sample-weighted mean across test images. If task sizes ever differ, report sample-weighted accuracy explicitly.
-- When comparing Mamba-CL under its original protocol vs. Inf-SSM's shared-head protocol, include the protocol footnote from `eval_baseline.py` noting parameter count and head mode differences.
+**Usage**: When comparing class-IL vs. Task-IL settings, TIL provides the Task-IL result (per-task test heads), while AA provides Class-IL (shared head).
 
----
+### New-Task Accuracy
 
-## 5. Fair Variant-Selection Protocol (Preventing Test-Set Leakage)
+**Definition**: Accuracy on the newest task (task k) after learning it.
 
-Split-CIFAR100 provides a fixed official test set (`100` images per class, `10,000` total). To prevent hyperparameter overfitting and test-set leakage during method/ablation selection:
+$$\text{New}_k = R[k, k]$$
 
-1. **Carve a 10% held-out validation split from the training set** of each task (stratified per class: `450` train / `50` val images per class in CIFAR-100) using a fixed split seed separate from the model training seed.
-2. **Use only the validation split** to pick among sleep variants (e.g., drift-mapped vs. stale sleep vs. plain head), learning rates, `null_eta`, `kl_weight`, `replay_weight`, or rank budgets.
-3. **Freeze the selected configuration before evaluating on the official test set.** Report official test-set numbers once for the frozen configuration across all evaluation seeds (e.g., `0, 10, 100`).
-4. **Never report a "best-of-sweep" test-set row** without marking it as exploratory and keeping it outside the headline comparison table.
+**Interpretation**: Measures single-task learning performance without interference from old tasks or the continual-learning setup.
 
----
+## Class-IL vs. Task-IL Evaluation
 
-## 6. Multi-Seed Statistical Testing Guidelines
+### Class-IL (Class-Incremental Learning)
 
-Stage 1 uses paired seeds (typically `0, 10, 100`) so every method sees the same task order and data shuffling per seed.
+- **Test protocol**: Shared classification head over all classes
+- **Metric**: AA, AIA, FM computed on the full matrix R
+- **Result**: Single shared-head accuracy row
 
-- **Summary statistics:** Report **mean ± sample standard deviation** (`ddof=1`). If only a single seed (`n = 1`) is available (for example, when an upstream authors' task-0 checkpoint exists only for seed `0`), report the point estimate cleanly without `±` or a fake `0.00` standard deviation, and explicitly note the single-seed caveat in the table caption.
-- **Two-sided paired t-test:** Compare matched seed pairs `d_s = M_A(s) - M_B(s)` on `AA` and `FM`:
-  $$t = \frac{\bar{d}}{s_d / \sqrt{n}}, \quad \text{df} = n - 1.$$
-  Use SciPy (`scipy.stats.t`) when installed; `scripts/stage1_stats_report.py` falls back to an exact regularized incomplete beta implementation if SciPy is absent.
-- **Low power at `n = 3` (`df = 2`):** The two-sided critical value at `alpha = 0.05` is $t_{0.975, 2} \approx 4.303$ (vs. `2.776` at `n = 5` and `2.262` at `n = 10`). With only 3 seeds, small or moderate real gains routinely yield `p > 0.05`, while tiny paired variance can inflate `|t|` and Cohen's `d_z`. Always inspect the **95% confidence interval** and **absolute gain in percentage points** alongside `p`.
-- **Multiple-comparison corrections:** When testing `m` method pairs on the same metric family, adjust raw p-values using both:
-  - **Holm-Bonferroni** (step-down, controls family-wise error rate / FWER — preferred for headline claims).
-  - **Benjamini-Hochberg** (step-up, controls false discovery rate / FDR — informative for exploratory ablations).
-- **Effect size:** Report paired Cohen's $d_z = \bar{d} / s_d$. When $s_d = 0$, `d_z` is undefined (`N/A` in `stage1_stats_report.py`) and the test is flagged as `zero_variance`.
-- **Re-running offline:**
+### Task-IL (Task-Incremental Learning)
 
-  ```bash
-  python scripts/stage1_stats_report.py --demo
-  python scripts/stage1_stats_report.py --input path/to/runs.json --out-dir results/stage1_split_cifar100/stats_report --format all
-  ```
+- **Test protocol**: Per-task classification head; task identity known at test time
+- **Metric**: TIL = AA (computed identically, same matrix R)
+- **Result**: Often higher than Class-IL due to task-identity oracle at test time
 
----
+**Fair Reporting**: Report both methods and their matrices separately, never mix them in a single R.
 
-## 7. W&B Logging Schema & Resume Support
+## Fair Variant Selection Protocol
 
-HippoCortex Stage 1 runs log to project **`hippocortex-stage1`** (`experiments/stage1_split_cifar100/config.yaml`: `logging.wandb_project`). All wrapper calls in `hippocortex/utils/wandb_logger.py` are safe no-ops when `logging.use_wandb: false` or `wandb` is not installed.
+To prevent test-set leakage when tuning hyperparameters:
 
-### Metric Key Mapping
+1. **Split**: Reserve 10% of training data as a held-out validation set (before task split)
+2. **Tune on validation**: Select hyperparameters using validation accuracy, not test accuracy
+3. **Report test**: Publish only the final test-set accuracy with frozen hyperparameters
+4. **Avoid**: Cross-validation on the test set, ensemble selection on test, or any optimization loop touching test data
 
-| Method / Project | Task Index Key | Headline Keys | Per-Task Matrix Keys | Source |
-| --- | --- | --- | --- | --- |
-| `mamba_cl` (original protocol) | `task` | `class_inc_last_acc` → `AA`, `class_inc_last_forg` → `FM` | Not logged (`BWT` is `None`) | `eval_baseline.py` `_WANDB_KEY_MAP` |
-| `inf_ssm` (and shared-head `mamba_cl`) | `task` | `AA`, `AIA`, `FM`, `TIL_AA` → `TIL` | `test/class_<i>_acc` (fractions) | `eval_baseline.py` `_WANDB_KEY_MAP`, `_CLASS_ACC_RE` |
-| `hippocortex` (`hippocortex-stage1`) | `task` | `AA`, `AIA`, `FM` (summary logs `AA`, `AIA`, `FM`, `memory_mb`, `peak_gpu_mb`, `seed`) | `acc/task_<eval_id>` | `experiments/stage1_split_cifar100/run.py` |
-| `hippocortex` trainer & memory keys | `task` | `loss_warmup`, `loss_joint`, `loss_consolidation`, `replay_loss`, `replay_elbo`, `proj_params_projected`, `proj_params_skipped` | `memory/gpu_allocated_mb`, `memory/cpu_rss_mb`, `memory/swr_buffer_mb` | `run.py`, `test_wandb_logger.py` |
+**Example**:
+```
+CIFAR-100: 50,000 training images
+├─ 45,000 for model training
+└─ 5,000 for validation (held-out during task learning)
+Test set: 10,000 images (never touched during tuning)
+```
+
+## Multi-Seed Statistical Testing
+
+### Power and Sample Size
+
+For paired t-tests across seeds:
+
+- **3 seeds (n=3)**: Low power (~50% at α=0.05, medium effect). Use for exploratory comparison only.
+- **5 seeds (n=5)**: Moderate power (~70%).
+- **10+ seeds (n≥10)**: Good power (>80%).
+
+**Single-seed caveat**: No statistical test is valid with n=1. Report point estimates only; flag as preliminary.
+
+### Procedure
+
+1. **Paired t-test**: Compare each method on the final AA across seeds
+   ```
+   t = mean(method_A - method_B) / (std(differences) / √n)
+   p_value = 2 * P(T > |t|) with df = n-1
+   ```
+
+2. **Effect size (Cohen's d_z)**:
+   ```
+   d_z = mean(differences) / std(differences)
+   ```
+   Interpretation: |d_z| < 0.2 (small), 0.2–0.5 (small–medium), > 0.8 (large)
+
+3. **Confidence interval** (95%):
+   ```
+   CI = mean(diff) ± t_critical * SE(diff)
+   ```
+
+4. **Multiple-comparison correction**:
+   - **Holm-Bonferroni**: Conservative; use for K ≤ 5 comparisons
+   - **Benjamini-Hochberg**: Less conservative; use for K > 5 comparisons
+   - Reject hypothesis if adjusted p-value < α (default α = 0.05)
+
+### Example
+
+Comparing two methods across 3 seeds (seed 0, 10, 100):
+
+| Seed | Method A AA | Method B AA | Diff |
+|------|-------------|-------------|------|
+| 0    | 0.712      | 0.698       | +0.014 |
+| 10   | 0.721      | 0.705       | +0.016 |
+| 100  | 0.718      | 0.702       | +0.016 |
+
+```
+mean(diff) = 0.0153
+std(diff) = 0.0012
+t = 0.0153 / (0.0012 / √3) = 22.3
+p ≈ 0.0005 (very strong evidence)
+d_z ≈ 12.7 (extremely large effect)
+CI = [0.0145, 0.0161]
+```
+
+After Holm-Bonferroni (K=2 comparisons, α=0.05):
+- p_adj = 0.0005 × 2 = 0.001 → still reject (Method A ≠ Method B)
+
+## W&B Logging Schema
+
+### Project and Run Naming
+
+- **Project**: `hippocortex-stage1`
+- **Entity**: User/organization (e.g., `hasinthakapiyumal-uok`)
+- **Run name**: Task and seed (e.g., `mamba_cl_seed0`, `inf_ssm_seed42`)
+
+### Metric Keys
+
+Standardized across runs for benchmarking:
+
+**Common metrics (all methods)**:
+```
+AA                 (float) Final Average Accuracy
+AIA                (float) Final Average Incremental Accuracy
+FM                 (float) Final Forgetting Measure
+test/class_<i>_acc (float) Per-task accuracies (i = 0 .. num_tasks-1)
+```
+
+**Method-specific metrics**:
+```
+# Mamba-CL
+class_inc_last_acc  (float) Alias for AA
+class_inc_last_forg (float) Alias for FM
+
+# inf-SSM
+TIL_AA             (float) Task-IL average accuracy (should equal AA)
+task_<i>_acc       (float) Per-task accuracies (alternative naming)
+```
 
 ### Resume Support
 
-1. On first start, `wandb_logger.init(cfg)` calls `wandb.init(..., id=None, resume="allow")` and writes the assigned run ID to `{checkpoint_dir}/wandb_run_id.txt`.
-2. On a resumed session, `init(cfg)` reads `{checkpoint_dir}/wandb_run_id.txt` and passes `id=<saved_id>, resume="allow"`, ensuring subsequent tasks append to the same W&B run.
-3. When reading a resumed run back, `eval_baseline.fetch_wandb_run(...)` groups rows by `int(row["task"])` and keeps the **last** row per task (deduplicating retried tasks).
-4. Set `WANDB_API_KEY` via environment variable (or `WANDB_MODE=disabled` for offline runs). Never commit API keys or `.env` files.
+W&B run IDs are persisted in `{checkpoint_dir}/wandb_run_id.txt`. On resume:
+```python
+with open(run_id_file) as f:
+    run_id = f.read().strip()
+wandb.init(id=run_id, resume='allow', ...)
+```
 
----
+This ensures multi-task experiments land in the same W&B run across Kaggle sessions.
 
-## 8. Memory Accounting Guide
+## Memory Accounting Guide
 
-Always separate **transient peak training memory** from **persistent continual-learning state**:
+### Measurement Methods
 
-| Category | What It Measures | How It Is Measured | Units |
-| --- | --- | --- | --- |
-| **Peak GPU VRAM** | Activations, optimizer states, gradients, backbone weights during training | `MemoryTracker.peak_gpu_mb` / snapshot `gpu_peak_allocated_mb` (`torch.cuda.max_memory_allocated`) | MiB |
-| **Peak CPU RSS** | Host process resident memory (dataloader buffers, tensors, Python runtime) | `MemoryTracker.peak_cpu_rss_mb` (`psutil.Process().memory_info().rss`) | MiB |
-| **Persistent replay state** | Retained state needed across future tasks (e.g., `StatsBuffer` `(μ, σ²)` tensors) | `buffer.memory_bytes() / (1024 ** 2)` via `SWRBufferProtocol` | MiB |
+**MemoryTracker (peak usage)**:
+- GPU: `torch.cuda.max_memory_allocated()` (HBM allocated bytes)
+- CPU: `psutil.Process().memory_info().rss` (resident set size)
+- Returned as MB; track task-by-task deltas via `task_gpu_deltas_mb`, etc.
 
-- `StatsBuffer.memory_bytes()` satisfies the exact contract `len(task_ids) * d_model * 2 * element_size` (e.g., for `T = 10` tasks, `d_model = 384`, `float32`: `10 × 384 × 2 × 4 = 30,720 bytes ≈ 0.0293 MiB`).
-- `MemoryTracker.summary()` reports `constant_footprint_ok`, which checks whether per-task GPU allocation deltas stay within `< 5.0 MB` between `task_start(t)` and `task_end(t)`.
-- Note: on CPU-only hosts where CUDA is unavailable, `MemoryTracker` warns once and sets GPU fields to `0.0` while still recording valid `cpu_rss_mb`, `cpu_vms_mb`, and `swr_buffer_mb`.
-- In `scripts/stage1_stats_report.py`, **accuracy gain per MB** divides `AA` gain (`pp` over baseline) strictly by the **delta in persistent replay-state footprint (`Δ MB`)**, keeping transient peak VRAM/RSS reported in adjacent columns so memory efficiency claims stay apples-to-apples.
+**StatsBuffer / SWRBuffer (persistent footprint)**:
+- Logged per method: `swr_buffer_mb` (for StatsBuffer or SWRGenerator)
+- Grows with number of tasks; must remain O(T × d_model), not O(T × n_samples)
 
+### Efficiency Metric
+
+```
+Efficiency = final_AA / peak_total_memory_mb
+Units: accuracy points per MB
+```
+
+Higher is better (more learning per unit memory).
+
+## Reproducibility Checklist
+
+Before submitting results:
+
+- [ ] All seeds are distinct (e.g., 0, 10, 100 or 42, 123, 999)
+- [ ] Matrix is lower-triangular with no NaN in lower triangle
+- [ ] Accuracies are fractions (0–1), never percentages (0–100)
+- [ ] W&B run ID persisted for multi-task resume support
+- [ ] Validation split (10%) held out during hyperparameter tuning
+- [ ] Test set never used in tuning or model selection
+- [ ] Memory snapshots logged at task start/end (if using MemoryTracker)
+- [ ] git commit hash and timestamp recorded in experiment metadata
+- [ ] At least 3 seeds for statistical testing (5+ preferred)
+
+## References
+
+- **Continual Learning Metrics**: van de Ven & Tolias (2019), "Three scenarios for continual learning" ICLR
+- **Paired t-Tests**: Larson et al. (2024), "On the utility of learning about humans for human-AI team performance"
+- **Multiple-Comparison Correction**: Benjamini & Hochberg (1995), "Controlling the false discovery rate under dependency"

@@ -1,0 +1,1 @@
+{"method":"EWC","description":"Elastic Weight Consolidation","dataset":"split_cifar100","num_tasks":10,"classes_per_task":10,"evaluation_protocol":"class_il","num_seeds":3,"seeds":[0,10,100],"ewc_lambda":0.4,"metrics":["AA","AIA","FM"],"result_format":"lower_triangular_fraction","notes":"EWC: parameter regularization approach"}
