@@ -1,28 +1,29 @@
-\begin{tikzpicture}[
-    font=\small,
-    box/.style={draw=black!60, rounded corners=3pt, align=center, minimum height=1.45cm,
-                text width=2.3cm, fill=#1},
-    box/.default=white,
-    arr/.style={-{Stealth[length=2.2mm]}, thick, black!70},
-    lab/.style={font=\scriptsize, align=center}
-]
-\node[box=blue!8]    (bb)  at (0,0)     {\textbf{Backbone} $\phi_t$\\trained by the base learner};
-\node[box=blue!8]    (W)   at (3.75,0)  {\textbf{Training head} $W$\\current classes};
-\node[box=orange!22] (Wp)  at (7.5,0)   {\textbf{Head copy} $W'$\\all seen classes};
-\node[box=orange!12] (dm)  at (0,-3)    {\textbf{Drift map}\\$z \mapsto A^\top z + b$};
-\node[box=gray!10]   (ts)  at (3.75,-3) {\textbf{Trace store}\\$\mu_c, U_c, \lambda_c, r_c$\\for each class};
-\node[box=orange!22] (sm)  at (7.5,-3)  {\textbf{Sampler}\\Equation~\ref{eq:sample}};
-\node[lab, font=\footnotesize, align=center] (in) at (-2.55,0) {images\\of task $t$};
-\node[lab, font=\footnotesize] (out) at (9.75,0) {class};
-
-\draw[arr] (in) -- (bb);
-\draw[arr] (bb) -- node[lab, above]{features $z$} (W);
-\draw[arr, dashed] (W) -- node[lab, above]{new rows} (Wp);
-\draw[arr] (Wp) -- (out);
-\draw[arr] (bb) -- node[lab, left]{$\phi_{t-1}(x)$ and\\$\phi_t(x)$} (dm);
-\draw[arr] (dm) -- node[lab, above]{move old\\traces} (ts);
-\draw[arr] (bb.south east) -- node[lab, right, pos=0.45]{new\\classes} (ts.north west);
-\draw[arr] (ts) -- node[lab, above]{all\\traces} (sm);
-\draw[arr] (sm) -- node[lab, right]{synthetic\\features $\tilde{z}$} (Wp);
-\draw[arr, dashed, black!45] (bb.north) -- ++(0,0.55) -| node[lab, pos=0.25, above]{test path} (Wp.north);
+\begin{tikzpicture}
+\tikzset{c/.style={dgcard=#1, text width=2.2cm, minimum height=1.85cm}}
+\node[c=dggrey] (im) at (0,0)     {\dgicon[.7]{dggrey}{images}\\[4pt]{\dgtitle Images}\\[2pt]of task $t$};
+\node[c=dgblue] (bb) at (3.7,0)     {\dgicon[.7]{dgblue}{layer-group}\\[4pt]{\dgtitle Backbone} $\phi_t$};
+\node[c=dgblue] (hd) at (7.4,0)     {{\dgtitle Training head} $W$};
+\node[c=dgorange] (dm) at (0,-3.75)  {\dgicon[.7]{dgorange}{route}\\[4pt]{\dgtitle Drift map}\\[2pt]$z \mapsto A^{\top}z+b$};
+\node[c=dgorange] (ts) at (3.7,-3.75)  {\dgicon[.7]{dgorange}{database}\\[4pt]{\dgtitle Trace store}\\[2pt]one per class};
+\node[c=dgorange] (sm) at (7.4,-3.75)  {{\dgtitle Sampler}\\[2pt]synthetic $\tilde z$};
+\node[c=dgorange] (hc) at (11.1,-3.75) {\dgicon[.7]{dgorange}{moon}\\[4pt]{\dgtitle Head copy} $W'$\\[2pt]all seen classes};
+\begin{scope}[on background layer]
+\fill[dgblue!4, rounded corners=6pt] (-1.55,-1.1) rectangle (8.95,1.6);
+\fill[dgorange!4, rounded corners=6pt] (-1.55,-5.4) rectangle (12.65,-2.65);
+\end{scope}
+\node[font=\dgtitle, text=dgblue, anchor=west] at (-1.4,1.28) {Awake: the base learner};
+\node[font=\dgtitle, text=dgorange, anchor=west] at (-1.4,-5.05) {Added by HippoCortex};
+\draw[dgarr] (im)--(bb);
+\draw[dgarr] (bb)-- node[dglab,above]{$z$} (hd);
+\draw[dgarr] ([xshift=-6mm]bb.south) -- ++(0,-.62) -| (dm.north);
+\node[dglab, anchor=north west] at (0.05,-1.53) {old and new\\[-1pt]features};
+\draw[dgarr] ([xshift=4mm]bb.south) -- ([xshift=4mm]ts.north);
+\node[dglab, anchor=north west, align=left] at (4.15,-1.53) {features of\\[-1pt]new classes};
+\draw[dgarr] (dm)-- node[dglab,above]{update} (ts);
+\draw[dgarr] (ts)-- (sm); \draw[dgarr] (sm)-- node[dglab,above]{replay} (hc);
+\draw[dgarr] (hd.east) -| ([xshift=-5mm]hc.north);
+\node[dglab, anchor=north east, align=right] at (10.55,-1.53) {rows of\\[-1pt]new classes};
+\draw[dgarr,dashed] (bb.north) -- ++(0,1.0) -| ([xshift=5mm]hc.north);
+\node[dglab, fill=white] at (7.4,1.925) {test path};
+\draw[dgarr] (hc.south) -- ++(0,-1.1) node[dglab,below]{predicted class};
 \end{tikzpicture}

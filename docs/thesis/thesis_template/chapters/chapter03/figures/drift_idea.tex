@@ -1,26 +1,24 @@
-\begin{tikzpicture}[font=\small, >=Stealth]
-% panel 1: stale
+\begin{tikzpicture}
+\def\pts{\foreach \x/\y in {4.05/3.0,4.35/3.35,4.7/3.2,5.05/3.55,5.4/3.45,4.55/2.85,4.9/2.95,5.25/3.15,5.6/3.7,4.2/2.65,4.75/3.55,5.1/2.85,5.55/3.25,4.45/3.1,4.95/3.3,5.3/3.75}{\fill[black!75] (\x,\y) circle (1.7pt);}}
+\tikzset{pan/.style={draw=black!25, line width=.7pt, rounded corners=4pt}}
 \begin{scope}
-  \node[font=\small\bfseries] at (2.2,3.3) {(a) Stale trace};
-  \draw[black!30] (0,0) rectangle (4.4,3);
-  \fill[blue!40, opacity=0.35] (1.2,1.1) ellipse (0.75 and 0.45);
-  \draw[blue!70!black, thick] (1.2,1.1) ellipse (0.75 and 0.45);
-  \node[font=\scriptsize, blue!70!black] at (1.2,0.4) {stored trace};
-  \foreach \x/\y in {3.0/2.1,3.3/2.3,2.8/2.0,3.2/1.9,3.5/2.2,2.9/2.35,3.1/2.05,3.4/2.4}
-     \fill[black!70] (\x,\y) circle (1.4pt);
-  \node[font=\scriptsize] at (3.2,2.7) {real features now};
+\draw[pan] (0,0) rectangle (7,4.6);
+\node[font=\dgtitle] at (3.5,5.0) {(a) Without the map};
+\draw[dgblue, line width=1.1pt, fill=dgblue!15, rotate around={-15:(1.9,1.3)}] (1.9,1.3) ellipse (1.15 and .6);
+\pts
 \end{scope}
-% panel 2: drift map
-\begin{scope}[xshift=5.2cm]
-  \node[font=\small\bfseries] at (2.2,3.3) {(b) After the drift map};
-  \draw[black!30] (0,0) rectangle (4.4,3);
-  \draw[blue!50, dashed] (1.2,1.1) ellipse (0.75 and 0.45);
-  \fill[orange!60, opacity=0.4] (3.15,2.15) ellipse (0.45 and 0.28);
-  \draw[orange!80!black, thick] (3.15,2.15) ellipse (0.45 and 0.28);
-  \draw[->, thick, orange!80!black] (1.6,1.35) -- (2.75,1.98);
-  \node[font=\scriptsize, orange!80!black, align=left] at (1.05,2.45) {$\mu \mapsto A^\top \mu + b$\\$\Sigma \mapsto A^\top \Sigma A$};
-  \foreach \x/\y in {3.0/2.1,3.3/2.3,2.8/2.0,3.2/1.9,3.5/2.2,2.9/2.35,3.1/2.05,3.4/2.4}
-     \fill[black!70] (\x,\y) circle (1.4pt);
-  \node[font=\scriptsize, orange!80!black] at (3.2,1.45) {moved trace};
+\begin{scope}[xshift=7.55cm]
+\draw[pan] (0,0) rectangle (7,4.6);
+\node[font=\dgtitle] at (3.5,5.0) {(b) With the map};
+\draw[dgblue, dashed, line width=1pt, rotate around={-15:(1.9,1.3)}] (1.9,1.3) ellipse (1.15 and .6);
+\draw[dgorange, line width=1.1pt, fill=dgorange!15, rotate around={28:(4.85,3.2)}] (4.85,3.2) ellipse (1.15 and .58);
+\pts
+\draw[dgarr, draw=dgorange, line width=1.2pt] (2.75,1.72) -- (3.95,2.5);
+\node[dglab, text=dgorange, anchor=north west, font=\dgbody\bfseries] at (3.35,2.02) {drift map};
+\end{scope}
+\begin{scope}[yshift=-.55cm]
+\draw[dgblue, line width=1pt, fill=dgblue!15] (1.6,0) ellipse (.28 and .15); \node[dglab,anchor=west] at (1.95,0) {stored trace};
+\fill[black!75] (5.35,.05) circle (1.7pt) (5.5,-.06) circle (1.7pt) (5.62,.07) circle (1.7pt); \node[dglab,anchor=west] at (5.75,0) {real features now};
+\draw[dgorange, line width=1pt, fill=dgorange!15] (10.3,0) ellipse (.28 and .15); \node[dglab,anchor=west] at (10.65,0) {moved trace};
 \end{scope}
 \end{tikzpicture}

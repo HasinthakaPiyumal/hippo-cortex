@@ -15,7 +15,7 @@ import pytest
 
 from hippocortex.utils.seed import set_seed
 from hippocortex.utils.logging import get_logger
-from hippocortex.utils.metrics import ResultMatrix
+from scripts.stage1_stats_report import ResultMatrix
 
 
 # ─────────────────────────────────────────────────────────────────────────────

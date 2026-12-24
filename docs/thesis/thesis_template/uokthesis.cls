@@ -237,9 +237,9 @@
     \chapter*{Declaration}
     \addcontentsline{toc}{chapter}{Declaration}
     
-    We hereby declare that this thesis does not incorporate, without acknowledgement, any material previously submitted for a degree or diploma at any university. To the best of my knowledge and belief, it contains no material previously published or written by another person, except where due reference is made in the text.
+    We hereby declare that this thesis does not incorporate, without acknowledgement, any material previously submitted for a degree or diploma at any university. To the best of our knowledge and belief, it contains no material previously published or written by another person, except where due reference is made in the text.
    
-    We further affirm that artificial intelligence-based tools were used only in a limited, responsible, and transparent manner during the preparation of this thesis. These tools were employed solely for language refinement, structural suggestions, and preliminary idea exploration. All substantive content, including the conceptualization, analysis, interpretation of results, and conclusions, is entirely our own. We take full responsibility for the accuracy, originality, and integrity of the work presented herein.
+    Artificial intelligence tools assisted us in this project, including with the code, the analysis, the writing, and the reference checks. We reviewed their output and take full responsibility for the accuracy, originality, and integrity of the work presented herein.
     
     \vspace{0.3cm}
 
@@ -409,8 +409,8 @@
 %% CODE LISTING STYLE
 %% ============================================================================
 
-\definecolor{codegreen}{rgb}{0,0.6,0}
-\definecolor{codegray}{rgb}{0.5,0.5,0.5}
+\definecolor{codegreen}{rgb}{0,0.4,0}
+\definecolor{codegray}{rgb}{0.35,0.35,0.35}
 \definecolor{codepurple}{rgb}{0.58,0,0.82}
 \definecolor{codeblue}{rgb}{0,0,0.8}
 \definecolor{backcolour}{rgb}{0.97,0.97,0.97}
@@ -421,7 +421,7 @@
     keywordstyle=\color{codeblue}\bfseries,
     numberstyle=\tiny\color{codegray},
     stringstyle=\color{codepurple},
-    basicstyle=\ttfamily\footnotesize,
+    basicstyle=\linespread{1}\selectfont\ttfamily\footnotesize,
     breakatwhitespace=false,         
     breaklines=true,                 
     captionpos=b,                    
@@ -459,11 +459,15 @@
     filecolor=black,
     urlcolor=blue,
     citecolor=black,
-    pdftitle={\@thesistitle},
-    pdfauthor={\@studentonename, \@studenttwoname, \@studentthreename, \@studentfourname},
     pdfsubject={BSc Honours Thesis},
     pdfkeywords={University of Kelaniya, Thesis}
 }
+
+% Set at \begin{document}, after thesis.tex has replaced the default title and names
+\AtBeginDocument{\hypersetup{
+    pdftitle={\@thesistitle},
+    pdfauthor={\@studentonename, \@studenttwoname, \@studentthreename, \@studentfourname}
+}}
 
 %% ============================================================================
 %% HELPER COMMANDS
