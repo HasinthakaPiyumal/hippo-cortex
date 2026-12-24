@@ -9,15 +9,13 @@
 \section{Research Design}
 \label{sec:research_design}
 
-We worked in short cycles: build one part, run it, look at the numbers, and change the design if the numbers said so. This thesis builds and tests the learning method on standard image benchmarks.
-
-The work went through five steps, and the method changed along the way:
+The research followed an iterative design. Each component was built, evaluated on standard image benchmarks, and revised when the results called for it. The work had five steps:
 \begin{enumerate}
-    \item \textbf{Reproduce the baselines.} We ran Mamba-CL and Inf-SSM on the same Vision Mamba backbone and compared our numbers with the published ones.
-    \item \textbf{Choose the memory.} On a frozen backbone, where features do not move, we compared ways to store and replay old classes. Our first design, one Gaussian per task with a CVAE generator, did worse than no replay at all. Per-class low-rank traces worked best (Section~\ref{sec:res_trace_choice}).
-    \item \textbf{Find what limits replay.} With ``oracle'' runs that replay real features, we found that the traces themselves were good enough, but went out of date as the backbone kept learning (Section~\ref{sec:res_oracle}).
-    \item \textbf{Fix the drift and test fully.} We added the drift map and ran the full method over three seeds, two datasets, two training setups and longer sequences.
-    \item \textbf{Test it as a plug-in.} We added the same sleep phase to Inf-SSM, ran a third dataset (Caltech-256), and compared with a frozen ImageNet backbone and with simple class-statistics heads.
+    \item To reproduce the baselines, we ran Mamba-CL and Inf-SSM on the same Vision Mamba backbone and compared our numbers with the published ones.
+    \item To choose the memory, we worked on a frozen backbone, where features do not move, and compared ways to store and replay old classes. Our first design, one Gaussian per task with a CVAE generator, did worse than no replay at all. Per-class low-rank traces worked best (Section~\ref{sec:res_trace_choice}).
+    \item ``Oracle'' runs that replay real features then showed what limits replay: the traces themselves were good enough, but went out of date as the backbone kept learning (Section~\ref{sec:res_oracle}).
+    \item We added the drift map to correct this and ran the full method over three seeds, two datasets, two training setups and longer sequences.
+    \item To test the sleep phase as a plug-in, we added it unchanged to Inf-SSM. We also ran a third dataset (Caltech-256), and compared with a frozen ImageNet backbone and with simple class-statistics heads.
 \end{enumerate}
 
 \section{Development Environment}
@@ -55,12 +53,12 @@ Figure~\ref{fig:research_framework} in Chapter~\ref{chap:introduction} shows the
     \item \textbf{Save new traces:} compute a trace for each new class from its features.
     \item \textbf{Sleep:} draw synthetic features from all traces and use them to retrain a separate copy of the head.
 \end{enumerate}
-At test time the model uses the backbone with the head copy. Figure~\ref{fig:architecture} shows the parts and how data moves between them. The rest of this section explains each step.
+At test time the model uses the backbone with the head copy. Figure~\ref{fig:architecture} shows the parts and how data moves between them.
 
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter03/figures/architecture.tex}
-    \caption[Parts of HippoCortex]{Parts of HippoCortex for task $t$. Blue: the base learner, which trains as it normally would. Grey and orange: the parts HippoCortex adds. The drift map is fitted on the task's images passed through the old and the new backbone. Dashed grey: the test path, which uses the backbone and the head copy.}
+    \caption[Parts of HippoCortex]{Parts of HippoCortex for task $t$. Blue: the base learner, which trains as it normally would. Orange: the parts HippoCortex adds. The drift map is fitted on the task's images passed through the old and the new backbone. Dashed: the test path, which uses the backbone and the head copy.}
     \label{fig:architecture}
 \end{figure}
 
@@ -112,7 +110,7 @@ After the traces of the new classes are added, the sleep phase trains a \emph{he
 
 We train a copy instead of the training head itself so that the awake phase is never affected. If sleep changed the training head, the next task's training would start from a different head, and we could no longer tell whether a gain came from sleep or from a changed awake phase.
 
-Algorithm~\ref{alg:hippocortex} puts the steps together.
+The full procedure for one task is given in Algorithm~\ref{alg:hippocortex}.
 
 \begin{algorithm}[ht]
 \caption{HippoCortex: one task}
@@ -157,7 +155,7 @@ Mamba-CL and Inf-SSM use different training recipes, so we tested in both:
     \item \textbf{Inf-SSM's setup} (our main one): one head shared by all tasks, RandAugment \cite{cubuk2020randaugment}, mixup \cite{zhang2018mixup}, CutMix \cite{yun2019cutmix} and random erasing \cite{zhong2020randomerasing}, batch size 128, and the best epoch picked on a held-out 10\% of the training images. As in Inf-SSM's code, the epoch is picked by the accuracy on the newest task's held-out images, predicting over all seen classes. This rule looks only at the newest classes, so it favours epochs that suit them, which may make the plain head look worse than a fixed epoch would. We add Mamba-CL's projection and optimiser to this loop and remove the weight decay of the head, which would otherwise erase the rows of old classes.
     \item \textbf{Mamba-CL's own setup}: the authors' code and recipe, with AutoAugment \cite{cubuk2019autoaugment}, batch size 200 and the model after the last epoch. This code keeps one head per task and joins them at test time, but each is trained the same way as our shared head, so it is still class-incremental. The authors' script starts from De-focus Mamba-Large \cite{taoLearning1DCausal} weights pre-trained on ImageNet-21k and trains 50 passes per task; we use the ImageNet Vim-small and 40 passes. This setting is therefore the authors' recipe on our backbone, not their published configuration.
 \end{itemize}
-Both train for 40 epochs per task and start from the ImageNet-trained Vim-small, and every run trains task 1 itself. Accuracies can be compared within a setup, not between setups; we have not isolated which part of the recipe causes the gap between them.
+Both train for 40 epochs per task and start from the ImageNet-trained Vim-small, and every run trains task 1 itself. Accuracies can be compared within a setup, not between setups, because the two recipes differ in several parts at once.
 
 \section{Baselines, Variants and Oracles}
 \label{sec:baselines}
@@ -178,7 +176,7 @@ We add two more references. The \textbf{SLCA-style head} replays from the mean a
 To find out what limits replay, we also use two \emph{oracles}, which replay real features that a deployed system would not have:
 \begin{itemize}
     \item \textbf{Real stored features:} replay the real training features of each class, as they were when its task ended. This shows what replay gives when nothing is lost by storing a trace, but drift is not corrected.
-    \item \textbf{Real current features:} replay the real features of all seen classes, recomputed by today's backbone. This shows what replay gives without drift.
+    \item \textbf{Real current features:} replay the real features of all seen classes, recomputed with the current backbone. This shows what replay gives without drift.
 \end{itemize}
 The oracles are reference points, not strict upper bounds: in Table~\ref{tab:orig} the head trained on real stored features ends below our traces.
 
@@ -235,17 +233,16 @@ Because the interface uses only features, labels and a linear head, adding sleep
 \begin{figure}[ht]
     \centering
     \input{chapters/chapter03/figures/software.tex}
-    \caption[Software architecture]{Software architecture. Blue: the training programs of the two baselines. Orange: the part this project adds. Grey: the notebooks that start the runs and the services that store results. The dashed frame groups the two harnesses: each of them uses both services.}
+    \caption[Software architecture]{Software architecture. Blue: the training programs of the two baselines. Orange: the part this project adds. Grey: the notebooks that start the runs and the services that store results. The dashed frame groups the two harnesses: each of them calls the sleep phase and uses both services.}
     \label{fig:software}
 \end{figure}
 
 \subsection{Design decisions}
-Three decisions shaped the final code.
-\begin{itemize}
-    \item \textbf{Class traces instead of a generator network.} The first design trained a conditional VAE to replay old features. It did worse than no replay (Section~\ref{sec:res_trace_choice}), so we replaced it with stored class statistics, which need no training.
-    \item \textbf{Sleep inside the baselines' code instead of our own trainer.} We first wrote our own trainer. Its augmentation and schedule differed from the baselines', so its results could not be compared with theirs directly. From the end of November 2026 HippoCortex ran inside the baseline harness. The earlier trainer is still in the repository, but the main results do not use it.
-    \item \textbf{A head copy instead of the training head.} This keeps the base learner's result and ours in the same run, at the cost of one extra linear layer in memory.
-\end{itemize}
+Three decisions shaped the final code. The first was to store class traces instead of training a generator network. The original design used a conditional VAE to replay old features, but it did worse than no replay (Section~\ref{sec:res_trace_choice}). Stored class statistics replaced it, and they need no training.
+
+The second was to run sleep inside the baselines' code. We first wrote our own trainer, but its augmentation and schedule differed from the baselines', so its results could not be compared with theirs directly. From the end of November 2026 HippoCortex ran inside the baseline harness. The earlier trainer is still in the repository, but the main results do not use it.
+
+Finally, sleep trains a copy of the head and leaves the training head alone. This keeps the base learner's result and ours in the same run, at the cost of one extra linear layer in memory.
 
 \subsection{Development process}
 Work was planned as cards on a shared Notion board, each with an owner, a priority and a due date. Most code was written on feature branches and joined through GitHub pull requests: 53 were merged between May and December 2026, and five were closed without merging. The training runs log their settings and results to Weights \& Biases, so a result in Chapter~\ref{chap:results} can be traced back to its run. Appendix~\ref{app:contributions} lists who built what.

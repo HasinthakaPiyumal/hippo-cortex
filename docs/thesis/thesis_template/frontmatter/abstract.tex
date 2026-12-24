@@ -2,7 +2,7 @@
 
 \begin{abstract}
 
-A robot in the real world keeps meeting new kinds of objects. It cannot store every image or retrain from scratch, so it has to learn new classes one group at a time without forgetting the old ones. We study this class-incremental setting, where the model is never told which group a test image comes from, with Vision Mamba, a state space model whose cost grows only linearly with the length of its input.
+Edge devices with limited resources, such as autonomous robots, keep meeting new kinds of objects. They cannot store every image or retrain from scratch, so they have to learn new classes one group at a time without forgetting the old ones. We study this class-incremental setting, where the model is never told which group a test image comes from, with Vision Mamba, a state space model whose cost grows only linearly with the length of its input.
 
 We first ran two continual learning methods for Mamba, Mamba-CL and Inf-SSM, in one shared setup. On CIFAR-100 in ten groups, Mamba-CL classifies 96.5\% of the test images correctly when told the group, but only 62.3\% when not. This suggests that much of the forgetting is in the classifier rather than in the features.
 

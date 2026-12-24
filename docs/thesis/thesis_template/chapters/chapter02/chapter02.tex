@@ -71,11 +71,11 @@ These methods allow the weights to change only in directions that do not affect 
 \end{equation}
 If the weight change has no part along the old inputs, the layer's output for those inputs stays the same. Gradient Projection Memory (GPM) \cite{sahaGradientProjectionMemory2021} and Adam-NSCL \cite{wangTrainingNetworksNull2021} work this way, and the idea has been applied to prompt tuning \cite{luVisualPromptTuning} and to Mamba (Section~\ref{sec:cl_ssm}). These methods protect the \emph{backbone}. They do not by themselves fix a shared classifier that favours new classes.
 
-Table~\ref{tab:approach_comparison} compares the families on the points that matter for our robot setting.
+Table~\ref{tab:approach_comparison} compares the families on the points that matter for an edge device.
 
 \begin{table}[ht]
     \centering
-    \caption{Families of continual learning methods, compared on what matters for a robot.}
+    \caption{Families of continual learning methods, compared on what matters for an edge device.}
     \label{tab:approach_comparison}
     \small
     \begin{tabular}{lccc}
@@ -159,7 +159,7 @@ Moving the spread of a class is not new either. AdaGauss \cite{rypesc2024adagaus
 
 The complementary learning systems theory \cite{mcclelland1995cls,kumaran2016cls} says the brain uses two memory systems. The hippocampus learns fast and stores recent experiences. The neocortex learns slowly and holds long-term knowledge. During sleep, the hippocampus replays recent activity in short bursts called sharp-wave ripples \cite{wilson1994reactivation,buzsakiHippocampalSharpWaveripple2015}, and this replay is thought to train the neocortex without wiping out what it already knows. A related idea, the synaptic homeostasis hypothesis \cite{tononi2014shy}, says sleep also scales connection strengths back to a balanced level.
 
-HippoCortex borrows the division of labour, not the biology itself. The awake phase learns each task quickly, as the hippocampus would. The sleep phase replays compact memories of all classes into the classifier, as the hippocampus trains the cortex. We also tested a version of homeostatic scaling on the classifier (Chapter~\ref{chap:results}).
+HippoCortex takes only the division of labour between these two systems and does not model the biology. The awake phase learns each task quickly, as the hippocampus would. The sleep phase replays compact memories of all classes into the classifier, as the hippocampus trains the cortex. We also tested a version of homeostatic scaling on the classifier (Chapter~\ref{chap:results}).
 
 \section{Research Gap}
 \label{sec:research_gap}
@@ -204,7 +204,7 @@ Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in
     \item \textbf{Mamba continual learners protect the backbone but not the classifier.} Mamba-CL and Inf-SSM keep features stable but, as published, neither retrains the shared head on old classes, and CIL accuracy stays far below TIL.
     \item \textbf{Class statistics replay has, to our knowledge, not been tested with Mamba learners.} Methods like SLCA were built for transformers. It was not known whether they work with a null-space-protected Mamba model or with Inf-SSM, how small the stored statistics can be, or what limits them.
     \item \textbf{It is not clear when drift correction is worth it.} Most drift compensation moves only the means, and few studies ask how its value depends on how much the backbone drifts. For replay we need the whole distribution of a class, so its spread also has to be moved.
-    \item \textbf{Edge limits are rarely respected.} Few CL methods are designed with a fixed, small memory and no stored images, which a robot needs.
+    \item \textbf{Edge limits are rarely respected.} Few CL methods are designed with a fixed, small memory and no stored images, as devices such as autonomous robots need.
 \end{enumerate}
 
 \section{Chapter Summary}
