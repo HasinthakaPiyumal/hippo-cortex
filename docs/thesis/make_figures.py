@@ -2,13 +2,15 @@
 
 Writes, into thesis_template/chapters/chapter0X/figures:
   fig_til_cil, fig_main_aa, fig_main_fm, fig_aa_curve, fig_oracle,
-  fig_lastrow, fig_trace_width, fig_drift_gain, fig_t20, fig_trace_choice.
+  fig_lastrow, fig_trace_width, fig_drift_gain, fig_t20, fig_trace_choice,
+  fig_old_new.
 Means match Tables 4.2-4.9 and B.1-B.4. Standard deviations over seeds and
 the per-task curves come from the W&B project hippocortex-stage1:
   CIFAR-100, Inf-SSM's setup: e2f3ecd26152, 780be32cfb1b, 3ff8b8794c27
   CIFAR-100, Mamba-CL's setup: ddb3c9ed3010, a76b502fe2b3, a8fe53c94e0e
   ImageNet-R, Mamba-CL learner: 87622137c89e, d07da2d5d31a, a1fd3ac34f62
   ImageNet-R, Inf-SSM + sleep: 23d18e63808d, 275ede6e0637, e7b0c4803b84
+  Caltech-256: 1f60f7818366; no projection: b94fae6f5a65
   20 tasks: 5632d07dff36 (CIFAR-100), 335d91436c7b (ImageNet-R)
 fig_trace_choice: scripts/sleep_head_experiment.py on frozen features, seed 0
 (docs/sleep_experiment_results.md, section 3).
@@ -381,6 +383,52 @@ def t20(data):
     save(fig, CH4 / "fig_t20.pdf")
 
 
+# W&B: final accuracy on the old tasks and on the newest task.
+# (label, old: stale, map, newest: stale, map)
+OLD_NEW = [
+    ("Mamba-CL, CIFAR-100", 72.48, 76.49, 90.07, 58.20),
+    ("Mamba-CL, own setup", 82.93, 83.82, 86.73, 82.37),
+    ("Mamba-CL, ImageNet-R", 71.91, 74.26, 79.44, 63.06),
+    ("Mamba-CL, Caltech-256*", 85.301, 88.348, 91.19, 83.63),
+    ("CIFAR-100, 20 tasks*", 68.55, 69.29, 88.00, 23.00),
+    ("ImageNet-R, 20 tasks*", 71.72, 72.19, 69.49, 47.46),
+    ("No projection, CIFAR-100*", 26.21, 37.31, 98.60, 90.80),
+    ("Inf-SSM, ImageNet-R", 17.06, 56.28, 78.24, 59.26),
+]
+
+
+def old_new():
+    """What the drift map changes on old tasks and on the newest task."""
+    fig, axes = plt.subplots(1, 2, figsize=(6.6, 3.3), sharey=True)
+    rows = list(reversed(OLD_NEW))
+    for ax, title, k in zip(axes, ("Old tasks", "Newest task"), (1, 3)):
+        for y, row in enumerate(rows):
+            stale, mapped = row[k], row[k + 1]
+            ax.plot([stale, mapped], [y, y], color="#bbbbbb", linewidth=2.2,
+                    zorder=2)
+            ax.scatter([stale], [y], s=46, color=BLUE, marker="s", zorder=3,
+                       label="Sleep replay only" if y == 0 else None)
+            ax.scatter([mapped], [y], s=46, color=ORANGE, marker="D", zorder=3,
+                       label="HippoCortex" if y == 0 else None)
+            change = mapped - stale
+            sign = "+" if change > 0 else "\N{MINUS SIGN}"
+            ax.text(106, y, f"{sign}{r1(abs(change))}", va="center",
+                    ha="left", fontsize=10)
+        ax.set_title(title, fontsize=11)
+        ax.set_xlim(0, 104)
+        ax.set_xticks([0, 20, 40, 60, 80, 100])
+        ax.set_xlabel("Final accuracy (%)")
+        ax.grid(True, axis="x")
+        ax.set_axisbelow(True)
+    axes[0].set_yticks(range(len(rows)))
+    axes[0].set_yticklabels([r[0] for r in rows], fontsize=10)
+    handles, labels = axes[0].get_legend_handles_labels()
+    fig.tight_layout(w_pad=2.6)
+    fig.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.6, 0.98),
+               ncol=2, frameon=False, fontsize=10)
+    save(fig, CH4 / "fig_old_new.pdf")
+
+
 if __name__ == "__main__":
     til_cil()
     trace_choice()
@@ -391,4 +439,5 @@ if __name__ == "__main__":
     trace_width()
     drift_gain()
     t20(T20)
+    old_new()
     print("figures written to", CH1, "and", CH4)

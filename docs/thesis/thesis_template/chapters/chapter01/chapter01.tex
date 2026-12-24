@@ -38,7 +38,7 @@ Running Mamba-CL on CIFAR-100 split into ten tasks shows where the problem lies 
     \label{fig:til_cil}
 \end{figure}
 
-A high TIL means the features still separate the classes inside each task. Most of the errors are in the choice \emph{between} tasks, and that choice is made by the last layer, the classifier (also called the head). The head is trained only on the current task's classes, so after each task its weights favour the newest classes and accuracy on the old ones falls. TIL is an easier test than CIL, since the model picks among 10 classes instead of 100, so a high TIL alone does not prove that the backbone lost nothing. Section~\ref{sec:res_main} tests this by retraining only the head, which recovers 12.4 percentage points. This also means the fix can be a plug-in: a method that only retrains the head can be added to a continual learner with a linear classifier without changing how that learner trains.
+A drop in CIL accuracy can have two causes: the features of old classes may have degraded, or the classifier may be biased towards the new ones. A high TIL means the features still separate the classes inside each task. Most of the errors are in the choice \emph{between} tasks, and that choice is made by the last layer, the classifier (also called the head). The head is trained only on the current task's classes, so after each task its weights favour the newest classes and accuracy on the old ones falls. TIL is an easier test than CIL, since the model picks among 10 classes instead of 100, so a high TIL alone does not prove that the backbone lost nothing. Section~\ref{sec:res_main} tests this by retraining only the head, which recovers 12.4 percentage points. This also means the fix can be a plug-in: a method that only retrains the head can be added to a continual learner with a linear classifier without changing how that learner trains.
 
 Deployment on an edge device adds three limits to this problem. Old images cannot be kept, for memory and privacy reasons. Whatever is stored in their place must be small, a few megabytes. The fix should also cost far less compute than training itself.
 
@@ -60,7 +60,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \begin{enumerate}
     \item \textbf{RQ1:} In a Mamba continual learner, is forgetting mainly in the backbone or in the classifier?
     \item \textbf{RQ2:} Can a small summary of each class, with no images, replace stored features for retraining the classifier?
-    \item \textbf{RQ3:} What limits this replay, can a simple linear map fix it, and when is that map beneficial?
+    \item \textbf{RQ3:} What limits this replay, can a simple affine map fix it, and when is that map beneficial?
     \item \textbf{RQ4:} Do the gains hold across datasets, training setups, longer task sequences and other continual learners?
 \end{enumerate}
 
@@ -93,9 +93,20 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \section{Significance of the Study}
 \label{sec:significance}
 
-This study contributes a diagnosis and a low-cost fix. The diagnosis is that much of the accuracy a Mamba continual learner loses can be recovered by retraining only its classifier, which gives future research a specific target. The fix is a sleep phase that can be added to an existing learner. It keeps a few megabytes of class traces and no images, takes under a minute per task, and does not change how the backbone is trained. It improved both Mamba methods.
+Much of the accuracy a Mamba continual learner loses can be recovered by retraining only its classifier, which gives future research a specific target. The sleep phase does this at low cost: it keeps a few megabytes of class traces and no images, takes under a minute per task, and does not change how the backbone is trained. It improved both Mamba methods.
 
-The study also shows when drift correction justifies its cost. The value of the drift map grows with how far the backbone drifts: it is small with Mamba-CL and essential with Inf-SSM. Finally, the results mark the limits of the approach. The newest task gets weaker, on long sequences the drift map ends below replay without it, and on CIFAR-100 a frozen backbone with the same sleep phase achieves comparable accuracy. These limits point to the next steps.
+The study also shows when drift correction justifies its cost, and it marks the limits of the approach. The newest task gets weaker, on long sequences the drift map ends below replay without it, and on CIFAR-100 a frozen backbone with the same sleep phase achieves comparable accuracy. These limits point to the next steps.
+
+\section{Research Contributions}
+\label{sec:research_contributions}
+
+Most parts of HippoCortex exist in earlier work: replay of class Gaussians in SLCA \cite{zhang2023slca}, a learned map from old to new features in LDC \cite{gomezvilla2024ldc}, adapted covariances in AdaGauss \cite{rypesc2024adagauss}, and the null-space projection of Mamba-CL. What this thesis adds is their combination in Mamba continual learners, and a study of when each part helps. It makes four contributions:
+\begin{enumerate}
+    \item \textbf{A diagnosis of forgetting in Mamba continual learners.} Comparisons on shared backbones, together with oracles that replay real features, show how much of the lost accuracy can be recovered in the classifier alone.
+    \item \textbf{A compact replay method that works as a plug-in.} It combines low-rank class traces of 27.7\,KB, an affine drift map fitted in closed form and pulled towards the identity, and a separate copy of the classifier. The learner's own training rule stays as it is.
+    \item \textbf{Evidence that the value of drift correction depends on the learner.} With Mamba-CL, replay alone gives almost all of the accuracy gain and the map adds less than one point in the settings with three seeds. With Inf-SSM, replay without the map lowers accuracy and the map adds 33.4 points.
+    \item \textbf{An analysis of what the map costs.} It relates the narrowing of the stored traces to the accuracy on old tasks and on the newest task, and shows that the usual forgetting measure hides part of this cost.
+\end{enumerate}
 
 \section{Thesis Organization}
 \label{sec:organization}

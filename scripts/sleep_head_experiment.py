@@ -70,6 +70,16 @@ def load(feats_dir: Path) -> tuple[dict, dict]:
     return out[0], out[1]
 
 
+def hold_out(train: dict, fraction: float, seed: int) -> tuple[dict, dict]:
+    """Split off the same fraction of every class of the training features, to choose settings without the test set."""
+    g = torch.Generator().manual_seed(1234 + seed)
+    keep = torch.ones(len(train["y"]), dtype=torch.bool)
+    for c in train["y"].unique().tolist():
+        idx = (train["y"] == c).nonzero().squeeze(1)
+        keep[idx[torch.randperm(len(idx), generator=g)[:int(len(idx) * fraction)]]] = False
+    return {k: v[keep] for k, v in train.items()}, {k: v[~keep] for k, v in train.items()}
+
+
 def train_rows(head: nn.Linear, x: torch.Tensor, y: torch.Tensor, lo: int, hi: int, *, epochs: int,
                steps: int | None, lr: float, batch: int, gen: torch.Generator) -> None:
     """CE over logits[:, lo:hi] with labels y - lo; only rows lo:hi of the head get a gradient."""
@@ -143,6 +153,10 @@ def run(args) -> dict:
     torch.manual_seed(args.seed)
     g = torch.Generator().manual_seed(args.seed)
     train, test = load(Path(args.feats))
+    real_test = None
+    if args.val_fraction > 0:  # every reported metric is then on the held-out training features
+        real_test = test
+        train, test = hold_out(train, args.val_fraction, args.seed)
     d = train["x"].shape[1]
     per_task, n_tasks = 10, 10
     n_classes = per_task * n_tasks
@@ -244,6 +258,8 @@ def run(args) -> dict:
                             for j in range(n_tasks - 1)]))
         til = float(np.mean(acc[v]["til"][-1]))
         summary[v] = {"AA": aa, "AIA": aia, "FM": fm, "TIL": til}
+        if real_test is not None:
+            summary[v]["test_AA"] = float(np.mean(evaluate(heads[v], real_test, n_tasks - 1, per_task)[0]))
     memory = {
         "class_stats_bytes": class_buf.memory_bytes(),
         "task_stats_bytes": task_buf.memory_bytes(),
@@ -272,6 +288,8 @@ def main(argv: list[str] | None = None) -> dict:
     ap.add_argument("--beta", type=float, default=1e-3)
     ap.add_argument("--batch", type=int, default=256)
     ap.add_argument("--seed", type=int, default=0)
+    ap.add_argument("--val-fraction", type=float, default=0.0,
+                    help="hold out this part of each class's training features and report the metrics on it")
     ap.add_argument("--out", default=None, help="default: <feats>/sleep_head_experiment.json")
     args = ap.parse_args(argv)
 

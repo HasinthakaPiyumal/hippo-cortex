@@ -143,6 +143,12 @@ def test_sleep_head_experiment_runs_every_variant(tmp_path):
     assert len(res["acc"]["none"]["cil"]) == 10 and len(res["acc"]["none"]["cil"][-1]) == 10
     assert res["memory"]["class_stats_bytes"] == 100 * 16 * 2 * 4
     assert (tmp_path / "sleep_head_experiment.json").exists()
+    train = sleep_exp.load(tmp_path)[0]  # held-out part: the same share of every class, never in both parts
+    kept, held = sleep_exp.hold_out(train, 0.34, seed=0)
+    assert len(kept["y"]) == 400 and held["y"].bincount().tolist() == [2] * 100
+    res = sleep_exp.main(["--feats", str(tmp_path), "--variants", "class_lowrank", "--awake-epochs", "1",
+                          "--sleep-steps", "3", "--samples-per-class", "4", "--rank", "2", "--val-fraction", "0.34"])
+    assert 0.0 <= res["summary"]["class_lowrank"]["test_AA"] <= 1.0
 
 
 def test_lowrank_stats_reproduce_the_covariance():
