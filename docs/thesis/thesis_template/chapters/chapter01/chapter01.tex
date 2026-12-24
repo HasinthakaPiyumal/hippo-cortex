@@ -93,7 +93,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \section{Significance of the Study}
 \label{sec:significance}
 
-Retraining the classifier alone can recover much of the accuracy lost by a Mamba-based continual learner, making the classifier a promising focus for further research. In the experiments, sleep replay improved accuracy for both Mamba-based learners without changing backbone training. It required a few megabytes for class traces, stored no images and took less than a minute per task.
+Retraining the classifier alone can recover much of the accuracy lost by a Mamba-based continual learner, making the classifier a promising focus for further research. In the experiments, sleep replay improved accuracy for both Mamba-based learners without changing backbone training. It required a few megabytes for class traces, stored no images and added an estimated two minutes or less per task to about 65 minutes of awake training on CIFAR-100 (Section~\ref{sec:res_cost}).
 
 The study also identifies when the benefits of drift correction justify its cost, and it marks the limits of the approach. Drift correction reduces accuracy on the newest task. On longer sequences, final accuracy is lower with the drift map than with replay alone. On CIFAR-100, a frozen backbone with the same sleep phase achieves comparable accuracy to HippoCortex. These findings motivate further work on retaining accuracy on the newest task and on longer sequences.
 

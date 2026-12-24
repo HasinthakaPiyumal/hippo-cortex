@@ -133,7 +133,9 @@ Vision Mamba (Vim) \cite{zhuVisionMambaEfficient2024} divides an image into $16 
 
 Neither paper directly compares Mamba-CL with Inf-SSM. Inf-SSM adopts a stricter definition of exemplar-free learning that excludes stored class prototypes and intermediate features. Its authors note that Mamba-CL retains feature information for every SSM module. They exclude Mamba-CL from their comparison primarily because they regard its objective as complementary to that of Inf-SSM. Mamba-CL stores input covariance matrices for each projected layer, which requires approximately 0.4\,GB of additional memory for Vim-small. Following SDC, FeTrIL, EFC and LDC \cite{yu2020sdc,petit2023fetril,magistri2024efc,gomezvilla2024ldc}, this study permits storage of per-class feature statistics and evaluates both Mamba-based methods with the same backbone and data.
 
-Both methods focus on keeping the \emph{backbone} stable. Neither published method retrains the shared classifier using information about earlier classes. The analysis in Section~\ref{sec:problem_statement} suggests that the classifier accounts for much of the loss in Mamba-CL's CIL accuracy.
+\textbf{Mamba-FSCIL.} Li et al.\ \cite{liMambaFSCIL2024} use Mamba for few-shot class-incremental learning, in which each new class has only a few images. Mamba serves as a projector on top of a CNN or transformer backbone that is frozen after the first session. The method stores the mean feature of each earlier class and mixes these means with new samples when training the projector. The classifier is fixed in advance. It therefore replays class means, but it neither samples from class distributions nor retrains a classifier on a Mamba backbone that continues to change.
+
+Mamba-CL and Inf-SSM both focus on keeping the \emph{backbone} stable. Neither published method retrains the shared classifier using information about earlier classes. The analysis in Section~\ref{sec:problem_statement} suggests that the classifier accounts for much of the loss in Mamba-CL's CIL accuracy.
 
 \section{Replaying Class Statistics}
 \label{sec:class_stats}
@@ -195,6 +197,7 @@ Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in
         RanPAC \cite{mcdonnell2023ranpac} & Pre-trained ViT, frozen & Statistics after random projection & None (frozen) & Closed-form solution \\
         Mamba-CL \cite{chengMambaCLOptimizingSelective2025} & Vision Mamba & Input covariances per layer & Null-space projection & New classes only \\
         Inf-SSM \cite{leeExemplarFreeContinualLearning2026} & Vision Mamba & Previous model & SSM regulariser & New classes only \\
+        Mamba-FSCIL \cite{liMambaFSCIL2024} & CNN or ViT, frozen, with a Mamba projector & Mean & None (frozen) & Fixed classifier \\
         \midrule
         \textbf{HippoCortex} & Vision Mamba & Rank-16 class traces & Affine map, mean and covariance & Sampled traces (head copy) \\
         \bottomrule
@@ -203,7 +206,7 @@ Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in
 
 \begin{enumerate}
     \item \textbf{Mamba continual learners protect the backbone but not the classifier.} Neither Mamba-CL nor Inf-SSM retrains the shared classifier on earlier classes in its published form. CIL accuracy remains substantially below TIL accuracy.
-    \item \textbf{This review identified no published evaluation of class statistics replay in Mamba-based continual learners.} Existing methods were built for CNNs and vision transformers. It was unclear whether these methods would be effective with a Mamba backbone protected by null-space projection or with Inf-SSM, how compact the statistics could be and what would limit replay performance.
+    \item \textbf{No evaluation was found of replay from class distributions on a Mamba backbone that continues to train.} Mamba-FSCIL replays stored class means, but its backbone is a frozen CNN or transformer and its classifier is fixed. This review identified no published study that samples features from class means and covariances to retrain the classifier of a Mamba-based learner. Methods that do so were built for CNNs and vision transformers. It was unclear whether these methods would be effective with a Mamba backbone protected by null-space projection or with Inf-SSM, how compact the statistics could be and what would limit replay performance.
     \item \textbf{It is not clear when drift correction is beneficial.} Most drift compensation methods update only the class means. Few studies examine how the benefits vary with the magnitude of feature drift. Replay from Gaussian distributions also requires an estimate of how each class covariance changes.
     \item \textbf{The combined constraints of edge deployment are rarely addressed.} Few methods are designed to use a small amount of memory per class while retaining no images.
 \end{enumerate}
