@@ -298,7 +298,10 @@ def aggregate_metrics(
     seeds = [sm.seed for sm in all_seed_metrics]
 
     def stats_1d(metric_lists: List[List[float]]) -> Tuple[List[float], List[float]]:
-        """Compute mean and sample std across seeds for a 1D metric."""
+        """Compute mean and sample std across seeds for a 1D metric.
+        A metric that no seed has gives empty lists."""
+        if not any(metric_lists):
+            return [], []
         means, stds = [], []
         for task_idx in range(num_tasks):
             values = [m[task_idx] for m in metric_lists]
@@ -312,7 +315,9 @@ def aggregate_metrics(
         return means, stds
 
     def stats_bwt(bwt_lists: List[List[Optional[float]]]) -> Tuple[List[Optional[float]], List[Optional[float]]]:
-        """Handle BWT with None values."""
+        """Handle BWT with None values. Empty lists if no seed has BWT."""
+        if not any(bwt_lists):
+            return [], []
         means, stds = [], []
         for task_idx in range(num_tasks):
             values = [m[task_idx] for m in bwt_lists if m[task_idx] is not None]
@@ -373,6 +378,8 @@ def cohens_d_z(x: np.ndarray, y: np.ndarray) -> float:
 def paired_t_test(x: np.ndarray, y: np.ndarray) -> Tuple[float, float, float]:
     """Paired t-test comparing two methods across seeds.
     Returns: t-statistic, p-value, Cohen's d_z."""
+    if np.max(np.abs(x - y)) < 1e-12:
+        return 0.0, 1.0, 0.0  # identical results: t is 0/0, so report "no difference"
     if HAS_SCIPY:
         t_stat, p_val = scipy_stats.ttest_rel(x, y)
         d_z = cohens_d_z(x, y)
@@ -431,8 +438,11 @@ def benjamini_hochberg(p_values: List[float], fdr: float = 0.05) -> List[bool]:
 
 
 def ci_paired_t(diff: np.ndarray, confidence: float = 0.95) -> Tuple[float, float]:
-    """95% confidence interval for paired differences."""
+    """95% confidence interval for paired differences.
+    One seed says nothing about the spread, so the interval is unbounded."""
     n = len(diff)
+    if n < 2:
+        return float("-inf"), float("inf")
     mean_diff = np.mean(diff)
     se_diff = np.std(diff, ddof=1) / np.sqrt(n)
     # t-critical value (two-tailed)
