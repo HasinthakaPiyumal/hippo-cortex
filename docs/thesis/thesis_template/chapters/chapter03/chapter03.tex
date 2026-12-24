@@ -253,7 +253,7 @@ Work was planned as cards on a shared Notion board, each with an owner, a priori
 The plan changed more than once. The benchmark work finished about three months later than the proposal said. Two large pieces of it were not in the proposal: moving both baselines to a common backbone, and replacing the first design after it failed.
 
 \subsection{Software Testing}
-The code has 515 automated tests, written with \code{pytest}. On the GitHub server, which has no GPU, 508 pass and 7 are skipped because they need a GPU, the CIFAR-100 images or optional packages. There are two kinds:
+The code has 515 automated tests, written with \code{pytest}. On the GitHub server, which has no GPU, 508 pass and 7 are skipped: 4 need a GPU and 3 need the CIFAR-100 images. There are two kinds:
 \begin{itemize}
     \item \textbf{Unit tests} check one part at a time. They check, among other things, that a full-rank trace gives back the class's mean and covariance, that the drift map recovers a known linear map and moves both mean and covariance, that the sleep phase only trains rows of classes already seen, and that the metric code matches hand-computed values.
     \item \textbf{Integration tests} run the harnesses with a very small Vision Mamba and random images. They check that sleep leaves the training head unchanged, that a saved checkpoint loads back exactly, and that the settings in the final notebooks give the intended runs.
