@@ -3,7 +3,16 @@
 \chapter{Source Code}
 \label{app:code}
 
-This appendix shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder. The full code, with its 484 tests, is in the project repository.
+This appendix gives the link to the project repository and shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder.
+
+\section{Project Repository}
+\label{sec:app_repo}
+
+The full code, with its 491 tests, is in a public GitHub repository:
+\begin{center}
+    \url{https://github.com/HasinthakaPiyumal/hippo-cortex}
+\end{center}
+The \code{hippocortex} folder holds the sleep phase and the original framework, and \code{baselines} the training code of Mamba-CL and Inf-SSM. The other main folders are \code{notebooks} (the Kaggle notebooks that start the runs), \code{tests} (the automated tests), and \code{docs} (the notes and the source of this thesis).
 
 \section{Drift Map}
 \label{sec:app_drift}
@@ -44,7 +53,8 @@ class LowRankStats:
     covariance, and the residual diagonal.
 
     Sampling: mu + U (sqrt(lambda) * z1) + sqrt(residual) * z2,
-    z ~ N(0, I): probabilistic PCA.
+    z ~ N(0, I): a low-rank plus diagonal Gaussian
+    (probabilistic PCA would use one shared residual variance).
     """
 
     def __init__(self, rank: int) -> None:
@@ -87,7 +97,8 @@ class LowRankStats:
         evals, evecs = torch.linalg.eigh(cov)  # ascending
         k = min(self.rank, len(mu))
         evals = evals.flip(0)[:k].clamp_min(0)
-        evecs = evecs.flip(1)[:, :k]
+        # clone: a view would keep the whole d x d matrix
+        evecs = evecs.flip(1)[:, :k].clone()
         resid = cov.diagonal() - (evecs ** 2 * evals).sum(1)
         resid = resid.clamp_min(0)
         self.store[c] = (mu, evecs, evals, resid)

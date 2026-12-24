@@ -2,7 +2,7 @@
 
 Writes, into thesis_template/chapters/chapter0X/figures:
   fig_til_cil, fig_main_aa, fig_main_fm, fig_aa_curve, fig_oracle,
-  fig_lastrow, fig_trace_width, fig_drift_gain, fig_t20.
+  fig_lastrow, fig_trace_width, fig_drift_gain, fig_t20, fig_trace_choice.
 Means match Tables 4.2-4.9 and B.1-B.4. Standard deviations over seeds and
 the per-task curves come from the W&B project hippocortex-stage1:
   CIFAR-100, Inf-SSM's setup: e2f3ecd26152, 780be32cfb1b, 3ff8b8794c27
@@ -10,7 +10,8 @@ the per-task curves come from the W&B project hippocortex-stage1:
   ImageNet-R, Mamba-CL learner: 87622137c89e, d07da2d5d31a, a1fd3ac34f62
   ImageNet-R, Inf-SSM + sleep: 23d18e63808d, 275ede6e0637, e7b0c4803b84
   20 tasks: 5632d07dff36 (CIFAR-100), 335d91436c7b (ImageNet-R)
-fig_trace_choice and fig_drift_idea are not drawn here.
+fig_trace_choice: scripts/sleep_head_experiment.py on frozen features, seed 0
+(docs/sleep_experiment_results.md, section 3).
 
 Run from the repository root:  python docs/thesis/make_figures.py
 """
@@ -70,7 +71,7 @@ def grouped_bars(ax, groups, series, ymax, ylabel, label_pad):
         for xi, v in zip(xs, vals):
             if v is None:
                 ax.text(xi, 1.5, "not run", rotation=90, ha="center",
-                        va="bottom", fontsize=7, color="#888888")
+                        va="bottom", fontsize=9, color="#666666")
                 continue
             mean, std = v
             ax.bar(xi, mean, width * 0.92, color=colour, zorder=2,
@@ -78,7 +79,7 @@ def grouped_bars(ax, groups, series, ymax, ylabel, label_pad):
             if std:
                 ax.errorbar(xi, mean, yerr=std, fmt="none", zorder=3, **ERR)
             ax.text(xi, mean + (std or 0) + label_pad, r1(mean),
-                    ha="center", va="bottom", fontsize=8)
+                    ha="center", va="bottom", fontsize=9)
     ax.set_xticks(x)
     ax.set_xticklabels(groups)
     ax.set_ylim(0, ymax)
@@ -87,7 +88,7 @@ def grouped_bars(ax, groups, series, ymax, ylabel, label_pad):
     ax.set_axisbelow(True)
     handles, labels = ax.get_legend_handles_labels()
     ax.legend(handles, labels, loc="lower center", bbox_to_anchor=(0.5, 1.0),
-              ncol=len(series), frameon=False, fontsize=9,
+              ncol=len(series), frameon=False, fontsize=10,
               handlelength=1.6, columnspacing=1.4)
 
 
@@ -120,13 +121,13 @@ def main_aa_fm():
         ("Sleep replay only", BLUE, [(21.78, 0.19), (10.19, 0.62), (10.77, 0.47)]),
         ("HippoCortex", ORANGE, [(10.82, 0.39), (6.96, 0.20), (2.67, 0.23)]),
     ]
-    fig, ax = plt.subplots(figsize=(5.5, 3.2))
+    fig, ax = plt.subplots(figsize=(5.6, 3.3))
     grouped_bars(ax, GROUPS, aa, ymax=100,
                  ylabel="Final average accuracy (%)", label_pad=1.0)
     save(fig, CH4 / "fig_main_aa.pdf")
-    fig, ax = plt.subplots(figsize=(5.5, 3.2))
+    fig, ax = plt.subplots(figsize=(5.6, 3.3))
     grouped_bars(ax, GROUPS, fm, ymax=50,
-                 ylabel="Forgetting (%, lower is better)", label_pad=0.6)
+                 ylabel="Forgetting (points, lower is better)", label_pad=0.6)
     save(fig, CH4 / "fig_main_fm.pdf")
 
 
@@ -187,7 +188,7 @@ ORACLE = [
 
 def oracle():
     """Figure 4.5 as a dot plot: no bars or stems on the cut axis."""
-    fig, ax = plt.subplots(figsize=(6.0, 2.75))
+    fig, ax = plt.subplots(figsize=(4.6, 2.75))
     rows = list(reversed(ORACLE))
     for y, (name, value, colour) in enumerate(rows):
         ax.scatter([value], [y], s=80, color=colour, edgecolor="white",
@@ -235,16 +236,16 @@ def lastrow():
     ax.grid(True, axis="y")
     ax.set_axisbelow(True)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3,
-              frameon=False, fontsize=9)
+              frameon=False, fontsize=10)
     save(fig, CH4 / "fig_lastrow.pdf")
 
 
 # Table B.3: median trace width per task, seeds 0 and 10.
-WIDTH_TASKS = [1, 2, 3, 5, 7, 9]
+WIDTH_TASKS = [1, 2, 3, 4, 5, 6, 7, 8, 9]
 WIDTH = [
-    ("True width", GREY, "o", [2.40, 4.45, 3.77, 2.86, 3.53, 2.27]),
-    ("Stored (stale) trace", BLUE, "s", [4.21, 4.89, 3.58, 2.68, 3.15, 2.12]),
-    ("Drift-mapped trace", ORANGE, "D", [0.11, 0.14, 0.18, 0.27, 0.51, 1.08]),
+    ("True width", GREY, "o", [2.40, 4.45, 3.77, 2.78, 2.86, 3.19, 3.53, 2.80, 2.27]),
+    ("Stored (stale) trace", BLUE, "s", [4.21, 4.89, 3.58, 2.96, 2.68, 3.03, 3.15, 2.66, 2.12]),
+    ("Drift-mapped trace", ORANGE, "D", [0.11, 0.14, 0.18, 0.22, 0.27, 0.36, 0.51, 0.70, 1.08]),
 ]
 
 
@@ -263,7 +264,7 @@ def trace_width():
     ax.grid(True, which="major")
     ax.set_axisbelow(True)
     ax.legend(loc="lower center", bbox_to_anchor=(0.5, 1.0), ncol=3,
-              frameon=False, fontsize=9)
+              frameon=False, fontsize=10)
     save(fig, CH4 / "fig_trace_width.pdf")
 
 
@@ -281,7 +282,7 @@ GAIN = [
 
 def drift_gain():
     """Figure 4.8: hatched bars are single runs, error bars one std."""
-    fig, ax = plt.subplots(figsize=(6.4, 2.9))
+    fig, ax = plt.subplots(figsize=(4.4, 3.1))
     rows = list(reversed(GAIN))
     for y, (label, mean, sd, seeds, infssm) in enumerate(rows):
         colour = PURPLE if infssm else BLUE
@@ -293,14 +294,48 @@ def drift_gain():
         if sd:
             ax.errorbar(mean, y, xerr=sd, fmt="none", zorder=3, **ERR)
         ax.text(mean + (sd or 0) + 0.5, y, f"+{r1(mean)}", va="center",
-                fontsize=9)
+                fontsize=10)
     ax.set_yticks(range(len(rows)))
-    ax.set_yticklabels([r[0] for r in rows], fontsize=9)
-    ax.set_xlim(0, 40)
+    ax.set_yticklabels([r[0] for r in rows], fontsize=10)
+    ax.set_xlim(-1.5, 40)  # room for the error bar that crosses zero
+    ax.axvline(0, color="#888888", linewidth=0.9, zorder=2.5)
     ax.set_xlabel("AA gain of the drift map over stale traces (points)")
     ax.grid(True, axis="x")
     ax.set_axisbelow(True)
     save(fig, CH4 / "fig_drift_gain.pdf")
+
+
+# docs/sleep_experiment_results.md: final AA on frozen features, seed 0.
+TRACE_CHOICE = [
+    ("No sleep", 58.2, GREY),
+    ("One Gaussian per task + CVAE", 42.8, "#6a6a6a"),
+    ("Per class, diagonal + CVAE", 66.7, "#6a6a6a"),
+    ("Per class, diagonal Gaussian", 68.8, BLUE),
+    ("Per class, rank 8", 72.8, BLUE),
+    ("Per class, rank 16 (chosen)", 73.2, ORANGE),
+    ("Per class, rank 32", 73.9, BLUE),
+    ("Per class, rank 64", 74.3, BLUE),
+    ("Real features", 74.7, GREY),
+]
+
+
+def trace_choice():
+    """Figure 4.1: what to store per class."""
+    fig, ax = plt.subplots(figsize=(4.4, 3.3))
+    rows = list(reversed(TRACE_CHOICE))
+    for y, (_, value, colour) in enumerate(rows):
+        ax.barh(y, value, 0.66, color=colour, zorder=2)
+        ax.text(value + 0.8, y, f"{value:.1f}", va="center", fontsize=10,
+                bbox=dict(facecolor="white", edgecolor="none", pad=0.8))
+    ax.axvline(TRACE_CHOICE[0][1], color="#666666", linewidth=1.0,
+               linestyle="--", zorder=3)
+    ax.set_yticks(range(len(rows)))
+    ax.set_yticklabels([r[0] for r in rows], fontsize=10)
+    ax.set_xlim(0, 85)
+    ax.set_xlabel("Final average accuracy (%)")
+    ax.grid(True, axis="x")
+    ax.set_axisbelow(True)
+    save(fig, CH4 / "fig_trace_choice.pdf")
 
 
 # W&B: AA after each task, 20 tasks, seed 0 (plain, stale, drift map).
@@ -348,6 +383,7 @@ def t20(data):
 
 if __name__ == "__main__":
     til_cil()
+    trace_choice()
     main_aa_fm()
     aa_curve()
     oracle()
