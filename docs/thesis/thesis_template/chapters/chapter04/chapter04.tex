@@ -47,7 +47,7 @@ The format for storing old classes was chosen on a \emph{frozen} backbone, where
     \label{fig:trace_choice}
 \end{figure}
 
-The original design, from the project proposal, kept one mean and variance per \emph{task} and used a conditional VAE to generate features. It reached 42.8\%, which is \emph{worse} than no sleep at all (58.2\%). The reason is that a task contains ten classes, and one Gaussian for all of them conflates their distributions. The head then learns from features that carry no class information. Keeping statistics per \emph{class} fixes this. A diagonal Gaussian per class already gives 68.8\%, and adding the 16 main directions of each class's spread gives 73.2\%. That is only 1.5 points below replaying all real features (74.7\%), at about 1/28 of the memory. A smaller rank of 8 needs only 1.5\,MB for 100 classes and reaches 72.8\%, 0.4 points below rank 16. Larger ranks yield marginal gains (73.9\% at rank 32, 74.3\% at rank 64) but roughly double or quadruple the memory. Rank 16 was selected as a trade-off between accuracy and memory. These are test accuracies, so the rank was chosen with test results in view and this comparison is exploratory, although rank 16 is not the rank that scores best. A per-class CVAE was 6 to 10 points behind the rank-16 trace while needing more memory, so the generator network was discarded in favour of the linear trace.
+The original design, from the project proposal, kept one mean and variance per \emph{task} and used a conditional VAE to generate features. It reached 42.8\%, which is \emph{worse} than no sleep at all (58.2\%). The reason is that a task contains ten classes, and one Gaussian for all of them conflates their distributions. The head then learns from features that carry no class information. Keeping statistics per \emph{class} fixes this. A diagonal Gaussian per class already gives 68.8\%, and adding the 16 main directions of each class's spread gives 73.2\%. That is only 1.5 points below replaying all real features (74.7\%), at about 1/28 of the memory. A smaller rank of 8 needs only 1.5\,MB for 100 classes and reaches 72.8\%, 0.4 points below rank 16. Larger ranks yield marginal gains (73.9\% at rank 32, 74.3\% at rank 64) but roughly double or quadruple the memory. Rank 16 was selected as a trade-off between accuracy and memory. These are test accuracies, so the rank was chosen with test results in view, although rank 16 is not the rank that scores best. The choice was therefore checked afterwards without test data: 10\% of each class's training features were held out, and the ranks were compared on them over three seeds. Ranks 8, 16, 32 and 64 reached 72.8\%, 73.6\%, 74.2\% and 74.2\%. The order is the same, and rank 16 ends 0.6 points below rank 64 with about a quarter of its memory. This check came after the main runs, so it supports the choice but did not make it. A per-class CVAE was 6 to 10 points behind the rank-16 trace while needing more memory, so the generator network was discarded in favour of the linear trace.
 
 This result changed the direction of the project. It showed that the class structure of the memory matters more than the choice of generator, so the method uses per-class traces from this point on.
 
@@ -61,19 +61,19 @@ Table~\ref{tab:main} gives the main results in Inf-SSM's setup. Figures~\ref{fig
 
 \begin{table}[!htbp]
     \centering
-    \caption[Main results on CIFAR-100 in Inf-SSM's setup]{CIFAR-100, 10 tasks, Inf-SSM's setup with one shared head. Mean $\pm$ std over seeds 0, 10 and 100. All rows except Inf-SSM come from the same HippoCortex run per seed. \emph{New}: accuracy on the newest task after the last one. The sleep heads store 2.8\,MB of traces. Best in bold.}
+    \caption[Main results on CIFAR-100 in Inf-SSM's setup]{CIFAR-100, 10 tasks, Inf-SSM's setup with one shared head. Mean $\pm$ std over seeds 0, 10 and 100. All rows except Inf-SSM come from the same HippoCortex run per seed. \emph{Old}, \emph{New}: final accuracy on all tasks except the newest, and on the newest. The sleep heads store 2.8\,MB of traces. Best in bold.}
     \label{tab:main}
     \footnotesize
     \setlength{\tabcolsep}{4pt}
-    \begin{tabular}{lccccc}
+    \begin{tabular}{lcccccc}
         \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{Old} $\uparrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
         \midrule
-        Inf-SSM & 23.33 $\pm$ 2.49 & 52.50 $\pm$ 1.34 & 26.52 $\pm$ 6.00 & 17.7 & 65.52 $\pm$ 3.80 \\
-        Mamba-CL & 62.30 $\pm$ 0.62 & 76.07 $\pm$ 0.44 & 34.44 $\pm$ 0.47 & \textbf{92.7} & 96.50 $\pm$ 0.17 \\
-        Sleep replay only & 74.24 $\pm$ 0.11 & 82.95 $\pm$ 0.31 & 21.78 $\pm$ 0.19 & 90.1 & \textbf{96.80} $\pm$ 0.26 \\
-        Sleep + SDC-style & 70.38 $\pm$ 0.65 & 81.62 $\pm$ 0.48 & 25.60 $\pm$ 0.73 & 87.9 & 96.61 $\pm$ 0.24 \\
-        \textbf{HippoCortex} & \textbf{74.66} $\pm$ 0.32 & \textbf{84.66} $\pm$ 0.22 & \textbf{10.82} $\pm$ 0.39 & 58.2 & 96.35 $\pm$ 0.15 \\
+        Inf-SSM & 23.33 $\pm$ 2.49 & 52.50 $\pm$ 1.34 & 26.52 $\pm$ 6.00 & 24.0 & 17.7 & 65.52 $\pm$ 3.80 \\
+        Mamba-CL & 62.30 $\pm$ 0.62 & 76.07 $\pm$ 0.44 & 34.44 $\pm$ 0.47 & 58.9 & \textbf{92.7} & 96.50 $\pm$ 0.17 \\
+        Sleep replay only & 74.24 $\pm$ 0.11 & 82.95 $\pm$ 0.31 & 21.78 $\pm$ 0.19 & 72.5 & 90.1 & \textbf{96.80} $\pm$ 0.26 \\
+        Sleep + SDC-style & 70.38 $\pm$ 0.65 & 81.62 $\pm$ 0.48 & 25.60 $\pm$ 0.73 & 68.4 & 87.9 & 96.61 $\pm$ 0.24 \\
+        \textbf{HippoCortex} & \textbf{74.66} $\pm$ 0.32 & \textbf{84.66} $\pm$ 0.22 & \textbf{10.82} $\pm$ 0.39 & \textbf{76.5} & 58.2 & 96.35 $\pm$ 0.15 \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -94,7 +94,7 @@ Table~\ref{tab:main} gives the main results in Inf-SSM's setup. Figures~\ref{fig
 
 Mamba-CL reaches 62.3\% AA but 96.5\% TIL. Its features separate the classes inside each task almost perfectly, so most of its CIL error is in choosing between tasks, which is governed by the classifier head. HippoCortex raises AA to 74.7\%, a gain of 12.4 percentage points (paired $t$-test over seeds, $p=0.0002$), raises AIA from 76.1\% to 84.7\%, and cuts forgetting from 34.4 to 10.8 points. It uses 2.8\,MB and no images. Inf-SSM reaches only 23.3\%. Its regulariser keeps the SSM's outputs close, but its features still drift, and even its TIL falls to 65.5\%.
 
-The comparison between the sleep variants shows where the gain comes from. Sleep with stale traces already reaches 74.2\%, so \emph{most of the accuracy gain comes from sleep replay itself}. The drift map adds only 0.4 points of AA, which is not significant ($p=0.18$), but it halves FM (10.8 against 21.8, $p<0.001$) and adds 1.7 points of AIA. Part of the lower FM comes from new tasks starting lower (Section~\ref{sec:res_fm}). It also costs the newest task, which falls from 90.1\% to 58.2\% (Section~\ref{sec:res_stability}). SDC-style shifts, which move only the class means, are worse than not moving the traces at all (70.4\%); moving the mean while keeping the old spread probably misaligns the replayed class distributions.
+The comparison between the sleep variants shows where the gain comes from. Sleep with stale traces already reaches 74.2\%, so \emph{most of the accuracy gain comes from sleep replay itself}: 11.9 of the 12.4 points. The drift map adds only 0.4 points of AA, which is not significant ($p=0.18$), but it halves FM (10.8 against 21.8, $p<0.001$) and adds 1.7 points of AIA. Part of the lower FM comes from new tasks starting lower (Section~\ref{sec:res_fm}). It also costs the newest task, which falls from 90.1\% to 58.2\% (Section~\ref{sec:res_stability}). SDC-style shifts, which move only the class means, are worse than not moving the traces at all (70.4\%); moving the mean while keeping the old spread probably misaligns the replayed class distributions.
 
 \subsection{Accuracy After Each Task}
 \label{sec:res_curve}
@@ -115,19 +115,20 @@ To check that the gain does not depend on Inf-SSM's setup, the sleep phase was a
 
 \begin{table}[!htbp]
     \centering
-    \caption[Results in Mamba-CL's own setup]{CIFAR-100, 10 tasks, Mamba-CL's own code and recipe on the Vim-small backbone. Mean $\pm$ std over three seeds. ``Real stored features'' is an oracle that replays the stored real features instead of traces. \emph{New}: accuracy on the newest task after the last one. Bold marks the best row without the oracle.}
+    \caption[Results in Mamba-CL's own setup]{CIFAR-100, 10 tasks, Mamba-CL's own code and recipe on the Vim-small backbone. Mean $\pm$ std over three seeds. ``Real stored features'' is an oracle that replays the stored real features instead of traces. \emph{Old}, \emph{New}: final accuracy on all tasks except the newest, and on the newest. Bold marks the best row without the oracle.}
     \label{tab:orig}
     \small
-    \begin{tabular}{lcccc}
+    \setlength{\tabcolsep}{5pt}
+    \begin{tabular}{lccccc}
         \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ \\
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{Old} $\uparrow$ & \textbf{New} $\uparrow$ \\
         \midrule
-        Mamba-CL & 79.95 $\pm$ 0.08 & 87.18 $\pm$ 0.09 & 8.61 $\pm$ 0.24 & 80.7 \\
-        Sleep replay only & 83.31 $\pm$ 0.58 & 89.05 $\pm$ 0.29 & 10.19 $\pm$ 0.62 & 86.7 \\
-        Sleep + SDC-style & 82.25 $\pm$ 0.27 & 88.84 $\pm$ 0.27 & 11.20 $\pm$ 0.20 & \textbf{86.9} \\
-        \textbf{HippoCortex} & \textbf{83.68} $\pm$ 0.04 & \textbf{89.77} $\pm$ 0.23 & \textbf{6.96} $\pm$ 0.20 & 82.4 \\
+        Mamba-CL & 79.95 $\pm$ 0.08 & 87.18 $\pm$ 0.09 & 8.61 $\pm$ 0.24 & 79.9 & 80.7 \\
+        Sleep replay only & 83.31 $\pm$ 0.58 & 89.05 $\pm$ 0.29 & 10.19 $\pm$ 0.62 & 82.9 & 86.7 \\
+        Sleep + SDC-style & 82.25 $\pm$ 0.27 & 88.84 $\pm$ 0.27 & 11.20 $\pm$ 0.20 & 81.7 & \textbf{86.9} \\
+        \textbf{HippoCortex} & \textbf{83.68} $\pm$ 0.04 & \textbf{89.77} $\pm$ 0.23 & \textbf{6.96} $\pm$ 0.20 & \textbf{83.8} & 82.4 \\
         \midrule
-        Real stored features (oracle) & 82.44 $\pm$ 0.65 & 88.35 $\pm$ 0.45 & 12.16 $\pm$ 0.98 & 88.1 \\
+        Real stored features (oracle) & 82.44 $\pm$ 0.65 & 88.35 $\pm$ 0.45 & 12.16 $\pm$ 0.98 & 81.8 & 88.1 \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -139,26 +140,26 @@ Mamba-CL starts much higher here, at 80.0\%, and the sleep phase still adds 3.7 
 
 \begin{table}[!htbp]
     \centering
-    \caption[Results on ImageNet-R]{ImageNet-R, 10 tasks of 20 classes, Inf-SSM's setup ($\eta = 0.90$). Mean $\pm$ std over three seeds. The last two rows change one part of the drift map. \emph{New}: accuracy on the newest task after the last one. The sleep heads store 5.5\,MB of traces for the 200 classes.}
+    \caption[Results on ImageNet-R]{ImageNet-R, 10 tasks of 20 classes, Inf-SSM's setup ($\eta = 0.90$). Mean $\pm$ std over three seeds. The last two rows change one part of the drift map. \emph{Old}, \emph{New}: final accuracy on all tasks except the newest, and on the newest. The sleep heads store 5.5\,MB of traces for the 200 classes.}
     \label{tab:inr}
     \footnotesize
     \setlength{\tabcolsep}{4pt}
-    \begin{tabular}{lccccc}
+    \begin{tabular}{lcccccc}
         \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{Old} $\uparrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
         \midrule
-        Inf-SSM & 38.65 $\pm$ 3.32 & 60.81 $\pm$ 0.64 & 41.84 $\pm$ 2.45 & 76.1 & 65.82 $\pm$ 2.39 \\
-        Mamba-CL & 68.84 $\pm$ 1.64 & 76.36 $\pm$ 1.60 & 13.53 $\pm$ 2.43 & 78.4 & 84.32 $\pm$ 0.14 \\
-        Sleep replay only & 72.66 $\pm$ 0.11 & 78.78 $\pm$ 0.21 & 10.77 $\pm$ 0.47 & \textbf{79.4} & 84.95 $\pm$ 0.26 \\
-        Sleep + SDC-style & 72.23 $\pm$ 0.29 & 78.63 $\pm$ 0.26 & 11.22 $\pm$ 0.61 & 79.2 & \textbf{85.23} $\pm$ 0.15 \\
-        \textbf{HippoCortex} & \textbf{73.14} $\pm$ 0.09 & \textbf{79.23} $\pm$ 0.06 & \textbf{2.67} $\pm$ 0.23 & 63.1 & 85.18 $\pm$ 0.21 \\
-        \quad mean only & 72.84 $\pm$ 0.47 & 79.04 $\pm$ 0.18 & 5.68 $\pm$ 1.01 & 71.2 & 84.39 $\pm$ 0.32 \\
-        \quad ridge $\rho = 0.01$ & 72.57 $\pm$ 0.29 & 78.90 $\pm$ 0.12 & 2.84 $\pm$ 0.35 & 61.9 & 84.83 $\pm$ 0.25 \\
+        Inf-SSM & 38.65 $\pm$ 3.32 & 60.81 $\pm$ 0.64 & 41.84 $\pm$ 2.45 & 34.5 & 76.1 & 65.82 $\pm$ 2.39 \\
+        Mamba-CL & 68.84 $\pm$ 1.64 & 76.36 $\pm$ 1.60 & 13.53 $\pm$ 2.43 & 67.8 & 78.4 & 84.32 $\pm$ 0.14 \\
+        Sleep replay only & 72.66 $\pm$ 0.11 & 78.78 $\pm$ 0.21 & 10.77 $\pm$ 0.47 & 71.9 & \textbf{79.4} & 84.95 $\pm$ 0.26 \\
+        Sleep + SDC-style & 72.23 $\pm$ 0.29 & 78.63 $\pm$ 0.26 & 11.22 $\pm$ 0.61 & 71.5 & 79.2 & \textbf{85.23} $\pm$ 0.15 \\
+        \textbf{HippoCortex} & \textbf{73.14} $\pm$ 0.09 & \textbf{79.23} $\pm$ 0.06 & \textbf{2.67} $\pm$ 0.23 & \textbf{74.3} & 63.1 & 85.18 $\pm$ 0.21 \\
+        \quad mean only & 72.84 $\pm$ 0.47 & 79.04 $\pm$ 0.18 & 5.68 $\pm$ 1.01 & 73.0 & 71.2 & 84.39 $\pm$ 0.32 \\
+        \quad ridge $\rho = 0.01$ & 72.57 $\pm$ 0.29 & 78.90 $\pm$ 0.12 & 2.84 $\pm$ 0.35 & 73.8 & 61.9 & 84.83 $\pm$ 0.25 \\
         \bottomrule
     \end{tabular}
 \end{table}
 
-On ImageNet-R (Table~\ref{tab:inr}) HippoCortex again outperforms both baselines in AA, AIA and forgetting. It reaches 73.1\% AA, 4.3 points above Mamba-CL ($p=0.045$) and 34.5 above Inf-SSM, and cuts forgetting from 13.5 to 2.7 points. It does not improve all metrics: the newest task falls to 63.1\%, against 78.4\% for Mamba-CL and 79.4\% with stale traces. The gain in AA is smaller than on CIFAR-100 for two reasons. Mamba-CL already forgets much less here (13.5 against 34.4), and the features are weaker: TIL is only 84--85\%, which limits what any head can reach.
+On ImageNet-R (Table~\ref{tab:inr}) HippoCortex again outperforms both baselines in AA, AIA and forgetting. It reaches 73.1\% AA, 4.3 points above Mamba-CL and 34.5 above Inf-SSM, and cuts forgetting from 13.5 to 2.7 points. It does not improve all metrics: the newest task falls to 63.1\%, against 78.4\% for Mamba-CL and 79.4\% with stale traces. The AA gain over Mamba-CL is also less certain: $p=0.045$ alone, but 0.27 after correcting for the number of tests (Table~\ref{tab:app_tests}). It is smaller than on CIFAR-100 for two reasons. Mamba-CL already forgets much less here (13.5 against 34.4), and the features are weaker: TIL is only 84--85\%, which limits what any head can reach.
 
 All sleep heads end within one point of each other in AA (drift map against stale traces: $+0.5$, $p=0.053$), but their forgetting differs widely: 10.8 to 11.2 points for stale traces and SDC-style shifts, and 2.7 for the drift map. Moving only the means through the drift map gives a similar AA but twice the forgetting (5.7), so moving the spread matters for FM, although part of the difference is again a lower start (Section~\ref{sec:res_fm}). The sleep heads also vary much less between seeds than the plain head ($\pm 0.1$ against $\pm 1.6$ AA).
 
@@ -242,24 +243,24 @@ On CIFAR-100 the frozen backbone gives most of the result. With a linear head it
 
 \begin{table}[!htbp]
     \centering
-    \caption[Results with 20 tasks]{20 tasks, Inf-SSM's setup, $\eta = 0.95$, one seed. CIFAR-100 has 5 classes per task and ImageNet-R 10. \emph{New}: accuracy on the newest task after the last one.}
+    \caption[Results with 20 tasks]{20 tasks, Inf-SSM's setup, $\eta = 0.95$, one seed. CIFAR-100 has 5 classes per task and ImageNet-R 10. \emph{Old}, \emph{New}: final accuracy on all tasks except the newest, and on the newest.}
     \label{tab:t20}
     \small
-    \begin{tabular}{lccccc}
+    \begin{tabular}{lcccccc}
         \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{Old} $\uparrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
         \midrule
-        \multicolumn{6}{l}{\textit{CIFAR-100, 20 tasks}} \\
-        Mamba-CL & 56.59 & 71.26 & 36.01 & 82.2 & 98.15 \\
-        Sleep replay only & \textbf{69.52} & 80.38 & 25.89 & \textbf{88.0} & 98.23 \\
-        Sleep + SDC-style & 62.33 & 76.84 & 33.42 & 82.2 & \textbf{98.29} \\
-        \textbf{HippoCortex} & 66.98 & \textbf{80.78} & \textbf{18.24} & 23.0 & 97.62 \\
+        \multicolumn{7}{l}{\textit{CIFAR-100, 20 tasks}} \\
+        Mamba-CL & 56.59 & 71.26 & 36.01 & 55.2 & 82.2 & 98.15 \\
+        Sleep replay only & \textbf{69.52} & 80.38 & 25.89 & 68.5 & \textbf{88.0} & 98.23 \\
+        Sleep + SDC-style & 62.33 & 76.84 & 33.42 & 61.3 & 82.2 & \textbf{98.29} \\
+        \textbf{HippoCortex} & 66.98 & \textbf{80.78} & \textbf{18.24} & \textbf{69.3} & 23.0 & 97.62 \\
         \midrule
-        \multicolumn{6}{l}{\textit{ImageNet-R, 20 tasks}} \\
-        Mamba-CL & 65.89 & 73.31 & 11.44 & 68.8 & 87.82 \\
-        Sleep replay only & \textbf{71.61} & 77.57 & 8.90 & \textbf{69.5} & 87.98 \\
-        Sleep + SDC-style & 69.66 & 76.53 & 11.83 & 69.2 & 87.98 \\
-        \textbf{HippoCortex} & 70.96 & \textbf{77.77} & \textbf{3.14} & 47.5 & \textbf{88.28} \\
+        \multicolumn{7}{l}{\textit{ImageNet-R, 20 tasks}} \\
+        Mamba-CL & 65.89 & 73.31 & 11.44 & 65.7 & 68.8 & 87.82 \\
+        Sleep replay only & \textbf{71.61} & 77.57 & 8.90 & 71.7 & \textbf{69.5} & 87.98 \\
+        Sleep + SDC-style & 69.66 & 76.53 & 11.83 & 69.7 & 69.2 & 87.98 \\
+        \textbf{HippoCortex} & 70.96 & \textbf{77.77} & \textbf{3.14} & \textbf{72.2} & 47.5 & \textbf{88.28} \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -286,17 +287,17 @@ To test whether sleep could replace the projection, the projection was disabled 
 
 \begin{table}[!htbp]
     \centering
-    \caption[CIFAR-100 without null-space projection]{CIFAR-100, 10 tasks, Inf-SSM's setup, without null-space projection. One seed. \emph{New}: accuracy on the newest task after the last one.}
+    \caption[CIFAR-100 without null-space projection]{CIFAR-100, 10 tasks, Inf-SSM's setup, without null-space projection. One seed. \emph{Old}, \emph{New}: final accuracy on all tasks except the newest, and on the newest.}
     \label{tab:noproj}
     \small
-    \begin{tabular}{lccccc}
+    \begin{tabular}{lcccccc}
         \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{Old} $\uparrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
         \midrule
-        Plain head & 29.89 & 52.98 & 75.18 & 98.4 & 86.28 \\
-        Sleep replay only & 33.45 & 57.91 & 71.38 & \textbf{98.6} & \textbf{89.84} \\
-        Sleep + SDC-style & 37.97 & 59.61 & 66.01 & 97.9 & 89.57 \\
-        \textbf{HippoCortex} & \textbf{42.66} & \textbf{66.69} & \textbf{56.34} & 90.8 & 87.83 \\
+        Plain head & 29.89 & 52.98 & 75.18 & 22.3 & 98.4 & 86.28 \\
+        Sleep replay only & 33.45 & 57.91 & 71.38 & 26.2 & \textbf{98.6} & \textbf{89.84} \\
+        Sleep + SDC-style & 37.97 & 59.61 & 66.01 & 31.3 & 97.9 & 89.57 \\
+        \textbf{HippoCortex} & \textbf{42.66} & \textbf{66.69} & \textbf{56.34} & \textbf{37.3} & 90.8 & 87.83 \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -310,21 +311,21 @@ The sleep phase never modifies the learner, so it should also work with other co
 
 \begin{table}[!htbp]
     \centering
-    \caption[Inf-SSM with the sleep phase on ImageNet-R]{Inf-SSM with the sleep phase, ImageNet-R, 10 tasks, three seeds. Below the line all heads share one backbone per seed, and the plain head is Inf-SSM itself. The first row gives the separate Inf-SSM runs without sleep.}
+    \caption[Inf-SSM with the sleep phase on ImageNet-R]{Inf-SSM with the sleep phase, ImageNet-R, 10 tasks, three seeds. Below the line all heads share one backbone per seed, and the plain head is Inf-SSM itself. The first row gives the separate Inf-SSM runs without sleep. \emph{Old}, \emph{New}: as in Table~\ref{tab:main}.}
     \label{tab:infssm}
     \footnotesize
     \setlength{\tabcolsep}{3pt}
-    \begin{tabular}{lccccc}
+    \begin{tabular}{lcccccc}
         \toprule
-        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
+        \textbf{Method} & \textbf{AA} $\uparrow$ & \textbf{AIA} $\uparrow$ & \textbf{FM} $\downarrow$ & \textbf{Old} $\uparrow$ & \textbf{New} $\uparrow$ & \textbf{TIL} $\uparrow$ \\
         \midrule
-        Inf-SSM, separate runs & 38.65 $\pm$ 3.32 & 60.81 $\pm$ 0.64 & 41.84 $\pm$ 2.45 & 76.1 & 65.82 $\pm$ 2.39 \\
+        Inf-SSM, separate runs & 38.65 $\pm$ 3.32 & 60.81 $\pm$ 0.64 & 41.84 $\pm$ 2.45 & 34.5 & 76.1 & 65.82 $\pm$ 2.39 \\
         \midrule
-        Plain head (= Inf-SSM) & 31.98 $\pm$ 4.69 & 59.38 $\pm$ 0.80 & 49.63 $\pm$ 4.26 & 76.5 & 60.64 $\pm$ 2.88 \\
-        Sleep replay only & 23.18 $\pm$ 5.06 & 48.07 $\pm$ 0.36 & 62.79 $\pm$ 5.23 & \textbf{78.2} & 57.74 $\pm$ 3.45 \\
-        Sleep + SDC-style & 26.71 $\pm$ 5.45 & 51.85 $\pm$ 0.77 & 57.43 $\pm$ 5.64 & 76.1 & 59.87 $\pm$ 3.54 \\
-        \textbf{HippoCortex} & \textbf{56.58} $\pm$ 1.21 & \textbf{70.77} $\pm$ 0.63 & \textbf{15.02} $\pm$ 0.94 & 59.3 & \textbf{74.27} $\pm$ 0.46 \\
-        \quad mean only & 49.69 $\pm$ 1.20 & 67.89 $\pm$ 0.80 & 24.66 $\pm$ 0.88 & 63.9 & 69.94 $\pm$ 0.63 \\
+        Plain head (= Inf-SSM) & 31.98 $\pm$ 4.69 & 59.38 $\pm$ 0.80 & 49.63 $\pm$ 4.26 & 27.0 & 76.5 & 60.64 $\pm$ 2.88 \\
+        Sleep replay only & 23.18 $\pm$ 5.06 & 48.07 $\pm$ 0.36 & 62.79 $\pm$ 5.23 & 17.1 & \textbf{78.2} & 57.74 $\pm$ 3.45 \\
+        Sleep + SDC-style & 26.71 $\pm$ 5.45 & 51.85 $\pm$ 0.77 & 57.43 $\pm$ 5.64 & 21.2 & 76.1 & 59.87 $\pm$ 3.54 \\
+        \textbf{HippoCortex} & \textbf{56.58} $\pm$ 1.21 & \textbf{70.77} $\pm$ 0.63 & \textbf{15.02} $\pm$ 0.94 & \textbf{56.3} & 59.3 & \textbf{74.27} $\pm$ 0.46 \\
+        \quad mean only & 49.69 $\pm$ 1.20 & 67.89 $\pm$ 0.80 & 24.66 $\pm$ 0.88 & 48.1 & 63.9 & 69.94 $\pm$ 0.63 \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -442,6 +443,29 @@ FM is the best accuracy a task ever had minus its accuracy at the end. A method 
 
 With Mamba-CL, the map's lower FM is only partly better memory. Against stale traces, old tasks do end higher, by 4.0 points on CIFAR-100 and by about 2 on ImageNet-R ($p=0.004$ for both). But about two thirds of the drop in FM comes from lower peaks: 7.0 of 11.0 points on CIFAR-100 and 5.8 of 8.1 on ImageNet-R. With Inf-SSM the trend is reversed: old tasks end 39 points higher, and the lower peak explains only 8.6 of the 47.8 points. So FM alone overstates what the map does for Mamba-CL. The final accuracy on old tasks and on the newest task should be read next to it.
 
+\subsection{Stability--Plasticity Trade-off}
+\label{sec:res_tradeoff}
+
+The final accuracy on old tasks shows how stable a head is, and the accuracy on the newest task how well it takes in new classes. AA joins the two. With $T$ tasks,
+\begin{equation}
+    \mathrm{AA} = \frac{(T-1)\,\mathrm{Old} + \mathrm{New}}{T},
+    \label{eq:old_new}
+\end{equation}
+so a loss on the newest task is paid back only if Old rises by at least $1/(T-1)$ of that loss. Figure~\ref{fig:old_new} compares the drift map with stale replay on both sides.
+
+\begin{figure}[!htbp]
+    \centering
+    \includegraphics[width=1.0\linewidth]{fig_old_new}
+    \caption[Old tasks and the newest task with and without the drift map]{Final accuracy on the old tasks and on the newest task, with and without the drift map. The numbers give the change made by the map, in points. The first four rows and the last two are 10-task runs. Mean of three seeds; * marks single runs.}
+    \label{fig:old_new}
+\end{figure}
+
+In all eight settings the map raises Old and lowers New. With Mamba-CL and ten tasks the two nearly cancel: on CIFAR-100, 4.0 points on nine old tasks against 31.9 on the newest leave a gain of 0.4 in AA. With 20 tasks the balance turns negative. On CIFAR-100, Old rises by only 0.7 points while New falls by 65.0, so AA ends 2.5 points lower. With Inf-SSM, Old rises by 39.2 points for 19.0 lost on the newest task, and there the map clearly pays off.
+
+On CIFAR-100 in Inf-SSM's setup the loss is partly temporary. With the map, a task is recognised at 80.9\% on average right after it has been learned, and at 84.5\% one task later (tasks 2 to 9, three seeds). With 20 tasks the rise is from 70.4\% to 82.2\% (tasks 2 to 19, one seed). With stale traces the accuracy falls instead, from 93.7\% to 88.4\% with ten tasks. One possible reason is that the newest traces are the only ones the map has not yet narrowed (Section~\ref{sec:res_shrink}); after the next task they are moved like the others. On ImageNet-R the rise is small (74.1\% to 74.8\%), and with Inf-SSM there is none.
+
+Which head is better therefore depends on the use. A robot that has to recognise an object it has just been taught is served better by stale replay, or by more sleep steps (Section~\ref{sec:res_stability}), as long as its learner keeps the features stable. A device that must keep a long list of known classes gains more from the map.
+
 \subsection{Trace Shrinkage Under Small Drift}
 \label{sec:res_shrink}
 
@@ -473,6 +497,8 @@ The value of the drift map differs strongly between the two learners. With Mamba
 \end{figure}
 
 The gain of the map grows with how far the learner lets old classes drift. With Mamba-CL, whose projection protects the directions old classes use, it adds 0.4--0.5 points in the three 3-seed settings (none significant) and 2.0 on Caltech-256. Without the projection, on the same data, it adds 9.2. With Inf-SSM, which trains all weights, it adds 33.4 ($p=0.004$). Three measurements agree that Inf-SSM drifts more. On ImageNet-R the mean feature of the current task moves by 8.8 per task with Inf-SSM, against 1.2 with Mamba-CL (in unnormalised feature units, so only an approximate indicator). The map also fits the change better with Inf-SSM, leaving 17\% of it unexplained against 25--43\% with Mamba-CL. And the mapped class means become \emph{better} prototypes than the stored ones: NCM reaches 45.3\% with mapped means against 24.2\% with stored means, the opposite of CIFAR-100 with Mamba-CL. On Caltech-256 the mapped means are also better (82.9\% against 77.3\%).
+
+The best strength of the map differs as well. A weaker ridge ($\rho = 0.01$) lets the map follow the measured change more closely. It ends 1.2 points of AA higher with Inf-SSM (57.8\%), but lower with Mamba-CL, by 1.1 points on CIFAR-100 and 0.6 on ImageNet-R. A map whose strength adapts to the drift is therefore an item of future work.
 
 In practice, replaying the stored traces is enough for accuracy when the learner keeps its features stable. The drift map then primarily lowers FM, at the cost of the newest task. When features move as far as they do with Inf-SSM, replay helps only if the traces are moved with the map.
 
@@ -511,7 +537,29 @@ This is one seed with one choice of split, learning rate and number of steps, so
 \section{Memory and Compute}
 \label{sec:res_cost}
 
-A trace takes 27.7\,KB, so 100 classes need 2.8\,MB, 200 classes 5.5\,MB and the 250 classes of Caltech-256 6.9\,MB. These sizes are calculated from the number of stored values; peak GPU memory was not measured. The head copy adds 0.15\,MB per 100 classes. During sleep the synthetic features take another 31\,MB per 100 classes, which is freed afterwards. Keeping all real training features of CIFAR-100 would take 76.8\,MB, and no images are stored at all. The base learners keep much more: Mamba-CL's projection stores input covariances of 404\,MB, and Inf-SSM keeps a 104\,MB copy of the previous model. One sleep head takes 3 to 4 seconds per task on a T4 GPU, and all ten head variants together 25 to 42 seconds, against about 65 minutes for the awake training of one CIFAR-100 task and 82 to 179 seconds for Mamba-CL's null-space update. The drift map is one matrix solve of size $384 \times 384$. The times were measured on the training GPU.
+\textbf{Memory.} A trace takes 27.7\,KB, so the storage grows linearly with the number of classes: 100 classes need 2.8\,MB, 200 classes 5.5\,MB and the 250 classes of Caltech-256 6.9\,MB. This is what is kept between tasks. The sizes are calculated from the number of stored values; peak GPU memory was not measured. The head copy adds 0.15\,MB per 100 classes. During sleep the synthetic features take another 31\,MB per 100 classes, which is freed afterwards. Keeping all real training features of CIFAR-100 would take 76.8\,MB, and no images are stored at all. The base learners keep much more: Mamba-CL's projection stores input covariances of 404\,MB, and Inf-SSM keeps a 104\,MB copy of the previous model. The traces are thus a small addition to these learners, not the memory of the whole system.
+
+\textbf{Compute.} Table~\ref{tab:complexity} gives how the cost of each step grows. The drift map itself is one matrix solve of size $384 \times 384$, whatever the number of classes. Moving the traces costs more: each old class needs its covariance rebuilt and split again by an eigendecomposition, which makes 90 decompositions before the last of ten tasks. This step and the head training grow with the number of classes.
+
+\begin{table}[!htbp]
+    \centering
+    \caption[Cost of each step of the sleep phase]{How the cost of each step of the sleep phase grows. $C$: classes seen so far; $N$: training images of the current task; $d=384$: feature size; $k=16$: rank; $S=200$: synthetic features per class; $U=200$: training steps; $B=256$: batch size. The backbone passes that produce the features are not included.}
+    \label{tab:complexity}
+    \small
+    \begin{tabular}{lll}
+        \toprule
+        \textbf{Step} & \textbf{Cost} & \textbf{Grows with classes} \\
+        \midrule
+        Storing the traces (memory) & $\mathcal{O}(C\,d\,k)$ & Yes \\
+        Fitting the drift map & $\mathcal{O}(N d^2 + d^3)$ & No \\
+        Moving the old traces & $\mathcal{O}(C\,d^3)$ & Yes \\
+        Drawing synthetic features & $\mathcal{O}(C\,S\,d\,k)$ & Yes \\
+        Training the head copy & $\mathcal{O}(U\,B\,d\,C)$ & Yes \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+One sleep head takes 3 to 4 seconds per task on a T4 GPU, and all ten head variants together 25 to 42 seconds, against about 65 minutes for the awake training of one CIFAR-100 task and 82 to 179 seconds for Mamba-CL's null-space update. The drift map also needs one more pass of the task's images through the old backbone before training, which these times leave out.
 
 \section{Answers to the Research Questions}
 \label{sec:res_rq}

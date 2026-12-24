@@ -205,7 +205,7 @@ Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in
     \item \textbf{Mamba continual learners protect the backbone but not the classifier.} Mamba-CL and Inf-SSM keep features stable but, as published, neither retrains the shared head on old classes, and CIL accuracy stays far below TIL.
     \item \textbf{No published test of class statistics replay with Mamba learners was found.} Existing methods were built for CNNs and vision transformers. It was not known whether they work with a null-space-protected Mamba model or with Inf-SSM, how small the stored statistics can be, or what limits them.
     \item \textbf{It is not clear when drift correction is beneficial.} Most drift compensation moves only the means, and few studies ask how its value depends on how much the backbone drifts. Replay needs the whole distribution of a class, so its spread also has to be moved.
-    \item \textbf{Edge limits are rarely respected.} Few CL methods are designed for a small, fixed memory without stored images, as edge devices need.
+    \item \textbf{Edge limits are rarely respected.} Few CL methods are designed around a small memory per class and no stored images, as edge devices need.
 \end{enumerate}
 
 \section{Chapter Summary}

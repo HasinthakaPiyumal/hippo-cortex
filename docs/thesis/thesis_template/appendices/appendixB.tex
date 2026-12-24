@@ -46,6 +46,7 @@ Table~\ref{tab:app_lastrow} gives the numbers behind Figure~\ref{fig:lastrow}: t
     \end{tabular}
 \end{table}
 
+\clearpage
 \section{Trace Width and Position}
 \label{sec:app_trace}
 
@@ -101,36 +102,82 @@ Table~\ref{tab:app_oracle} gives the numbers behind Figure~\ref{fig:oracle}, fro
     \end{tabular}
 \end{table}
 
-\section{Statistical Tests}
-\label{sec:app_tests}
+\clearpage
+\section{Results of Every Seed}
+\label{sec:app_seeds}
 
-Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero. Multiple tests are conducted without a correction for their number, so a single $p$ near 0.05 should not be read as strong evidence.
+Table~\ref{tab:app_seeds} gives the result of every seed in the four settings with three seeds.
 
 \begin{table}[H]
     \centering
-    \caption[Paired $t$-tests over three seeds]{Paired $t$-tests over three seeds: mean difference in AA and FM (points) and its $p$-value.}
-    \label{tab:app_tests}
+    \caption[Results of every seed]{Results of every seed, in the order 0 / 10 / 100. \emph{Old}, \emph{New}: final accuracy on all tasks except the newest, and on the newest.}
+    \label{tab:app_seeds}
     \footnotesize
     \setlength{\tabcolsep}{4pt}
-    \begin{tabular}{llcc}
+    \begin{tabular}{lcccc}
         \toprule
-        \textbf{Setting} & \textbf{Comparison} & \textbf{AA} & \textbf{FM} \\
+        \textbf{Head} & \textbf{AA} & \textbf{FM} & \textbf{Old} & \textbf{New} \\
         \midrule
-        CIFAR-100, Inf-SSM's setup & map vs plain & $+12.36$ ($p=0.0002$) & $-23.62$ ($p<0.001$) \\
-         & stale vs plain & $+11.94$ ($p=0.001$) & $-12.66$ ($p<0.001$) \\
-         & map vs stale & $+0.42$ ($p=0.18$) & $-10.96$ ($p<0.001$) \\
+        \multicolumn{5}{l}{\textit{CIFAR-100, Inf-SSM's setup}} \\
+        Plain head & 62.40 / 61.64 / 62.86 & 34.47 / 34.90 / 33.96 & 59.1 / 58.2 / 59.5 & 92.1 / 92.9 / 93.2 \\
+        Sleep replay only & 74.11 / 74.31 / 74.30 & 21.81 / 21.58 / 21.96 & 72.4 / 72.6 / 72.5 & 89.8 / 89.8 / 90.6 \\
+        HippoCortex & 74.76 / 74.31 / 74.92 & 10.83 / 11.21 / 10.42 & 76.4 / 76.2 / 76.9 & 59.8 / 57.7 / 57.1 \\
         \midrule
-        CIFAR-100, Mamba-CL's setup & map vs plain & $+3.72$ ($p=0.0001$) & $-1.65$ ($p=0.018$) \\
-         & stale vs plain & $+3.36$ ($p=0.008$) & $+1.58$ ($p=0.027$) \\
-         & map vs stale & $+0.36$ ($p=0.37$) & $-3.23$ ($p=0.013$) \\
+        \multicolumn{5}{l}{\textit{CIFAR-100, Mamba-CL's setup}} \\
+        Plain head & 80.01 / 79.86 / 79.99 & 8.38 / 8.86 / 8.59 & 80.0 / 79.6 / 80.0 & 80.2 / 82.5 / 79.5 \\
+        Sleep replay only & 83.98 / 83.00 / 82.96 & 9.47 / 10.50 / 10.59 & 83.7 / 82.6 / 82.6 & 86.8 / 86.8 / 86.6 \\
+        HippoCortex & 83.71 / 83.64 / 83.68 & 6.96 / 6.76 / 7.16 & 83.9 / 83.8 / 83.8 & 82.4 / 82.5 / 82.2 \\
         \midrule
-        ImageNet-R, Mamba-CL learner & map vs plain & $+4.30$ ($p=0.045$) & $-10.86$ ($p=0.013$) \\
-         & stale vs plain & $+3.82$ ($p=0.054$) & $-2.76$ ($p=0.15$) \\
-         & map vs stale & $+0.48$ ($p=0.053$) & $-8.10$ ($p<0.001$) \\
+        \multicolumn{5}{l}{\textit{ImageNet-R, Mamba-CL learner}} \\
+        Plain head & 69.92 / 69.65 / 66.95 & 11.63 / 12.69 / 16.27 & 69.0 / 68.7 / 65.6 & 77.8 / 78.1 / 79.4 \\
+        Sleep replay only & 72.79 / 72.57 / 72.63 & 10.23 / 11.04 / 11.05 & 72.1 / 71.9 / 71.8 & 79.4 / 78.9 / 80.0 \\
+        HippoCortex & 73.06 / 73.23 / 73.13 & 2.46 / 2.64 / 2.92 & 74.2 / 74.5 / 74.1 & 63.1 / 61.9 / 64.2 \\
         \midrule
-        ImageNet-R, Inf-SSM learner & map vs plain & $+24.60$ ($p=0.007$) & $-34.61$ ($p=0.004$) \\
-         & stale vs plain & $-8.80$ ($p=0.013$) & $+13.16$ ($p=0.005$) \\
-         & map vs stale & $+33.40$ ($p=0.004$) & $-47.77$ ($p=0.003$) \\
+        \multicolumn{5}{l}{\textit{ImageNet-R, Inf-SSM learner}} \\
+        Plain head & 32.63 / 27.00 / 36.31 & 48.77 / 54.26 / 45.87 & 27.8 / 21.6 / 31.7 & 76.3 / 75.6 / 77.8 \\
+        Sleep replay only & 25.83 / 17.34 / 26.36 & 60.17 / 68.81 / 59.40 & 20.0 / 10.6 / 20.6 & 78.3 / 77.8 / 78.6 \\
+        HippoCortex & 57.23 / 55.19 / 57.31 & 14.18 / 16.04 / 14.85 & 57.2 / 54.6 / 57.1 & 57.9 / 60.3 / 59.6 \\
+        \bottomrule
+    \end{tabular}
+\end{table}
+
+\clearpage
+\section{Statistical Tests}
+\label{sec:app_tests}
+
+Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero. The table also gives the 95\% confidence interval of each difference and, because it holds 24 tests, a second $p$-value with the Holm correction \cite{holm1979simple} over all of them. After this correction 8 tests stay below 0.05. For AA these are the gains over the plain head on CIFAR-100: the map in both setups, and stale traces in Inf-SSM's setup. For FM they are all three comparisons on CIFAR-100 in Inf-SSM's setup, and map against stale traces on ImageNet-R with both learners. The gain of the map in AA with Inf-SSM is large on every seed, but with three seeds its corrected $p$ is 0.066.
+
+\begin{table}[H]
+    \centering
+    \caption[Paired $t$-tests over three seeds]{Paired $t$-tests over three seeds: mean difference in points with its 95\% confidence interval, the $p$-value, and the $p$-value after the Holm correction over all 24 tests.}
+    \label{tab:app_tests}
+    \footnotesize
+    \setlength{\tabcolsep}{2.7pt}
+    \begin{tabular}{lcccccc}
+        \toprule
+        & \multicolumn{3}{c}{\textbf{AA}} & \multicolumn{3}{c}{\textbf{FM}} \\
+        \cmidrule(lr){2-4}\cmidrule(l){5-7}
+        \textbf{Comparison} & Difference & $p$ & Holm & Difference & $p$ & Holm \\
+        \midrule
+        \multicolumn{7}{l}{\textit{CIFAR-100, Inf-SSM's setup}} \\
+        map vs plain & $+12.36$ [$+11.61$, $+13.12$] & 0.0002 & 0.004 & $-23.62$ [$-23.81$, $-23.42$] & $<$0.0001 & 0.0001 \\
+        stale vs plain & $+11.94$ [$+10.33$, $+13.55$] & 0.0010 & 0.018 & $-12.66$ [$-14.30$, $-11.02$] & 0.0009 & 0.018 \\
+        map vs stale & $+0.42$ [$-0.49$, $+1.33$] & 0.18 & 0.46 & $-10.96$ [$-12.41$, $-9.51$] & 0.0009 & 0.018 \\
+        \midrule
+        \multicolumn{7}{l}{\textit{CIFAR-100, Mamba-CL's setup}} \\
+        map vs plain & $+3.72$ [$+3.60$, $+3.85$] & 0.0001 & 0.001 & $-1.65$ [$-2.62$, $-0.69$] & 0.018 & 0.14 \\
+        stale vs plain & $+3.36$ [$+2.03$, $+4.69$] & 0.008 & 0.10 & $+1.58$ [$+0.44$, $+2.72$] & 0.027 & 0.19 \\
+        map vs stale & $+0.36$ [$-1.00$, $+1.73$] & 0.37 & 0.46 & $-3.23$ [$-4.82$, $-1.64$] & 0.013 & 0.14 \\
+        \midrule
+        \multicolumn{7}{l}{\textit{ImageNet-R, Mamba-CL learner}} \\
+        map vs plain & $+4.30$ [$+0.22$, $+8.38$] & 0.045 & 0.27 & $-10.86$ [$-16.33$, $-5.38$] & 0.013 & 0.14 \\
+        stale vs plain & $+3.82$ [$-0.17$, $+7.81$] & 0.054 & 0.27 & $-2.76$ [$-8.06$, $+2.54$] & 0.15 & 0.46 \\
+        map vs stale & $+0.48$ [$-0.01$, $+0.97$] & 0.053 & 0.27 & $-8.10$ [$-8.89$, $-7.31$] & 0.0005 & 0.011 \\
+        \midrule
+        \multicolumn{7}{l}{\textit{ImageNet-R, Inf-SSM learner}} \\
+        map vs plain & $+24.60$ [$+15.68$, $+33.52$] & 0.007 & 0.091 & $-34.61$ [$-43.55$, $-25.67$] & 0.004 & 0.057 \\
+        stale vs plain & $-8.80$ [$-13.14$, $-4.47$] & 0.013 & 0.14 & $+13.16$ [$+9.15$, $+17.16$] & 0.005 & 0.070 \\
+        map vs stale & $+33.40$ [$+23.83$, $+42.97$] & 0.004 & 0.066 & $-47.77$ [$-58.69$, $-36.85$] & 0.003 & 0.048 \\
         \bottomrule
     \end{tabular}
 \end{table}
