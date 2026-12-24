@@ -44,7 +44,7 @@ def fit_drift_map(old: Tensor, new: Tensor,
 \section{Class Traces}
 \label{sec:app_code_trace}
 
-The \code{LowRankStats} class stores per-class traces. Listing~\ref{lst:app_trace} constructs a trace from features and applies the drift map (Equation~\ref{eq:move}). Listing~\ref{lst:app_trace2} decomposes the covariance matrix into principal directions and residual variances and samples synthetic features (Equation~\ref{eq:sample}).
+The \code{LowRankStats} class stores per-class traces. Listing~\ref{lst:app_trace} constructs a trace from features and applies the drift map (Equation~\ref{eq:move}). Listing~\ref{lst:app_trace2} decomposes the covariance matrix into principal directions and residual variances and samples synthetic features (Equation~\ref{eq:sample}). Methods used only by the other sleep heads are omitted.
 
 \begin{lstlisting}[language=Python, caption={The low-rank class trace: building and moving}, label={lst:app_trace}]
 class LowRankStats:
@@ -88,13 +88,6 @@ class LowRankStats:
 
 \clearpage
 \begin{lstlisting}[language=Python, caption={The low-rank class trace (continued): factorisation and sampling}, label={lst:app_trace2}]
-    def move(self, c: int, mu: Tensor, cov_scale: float) -> None:
-        """Set class c's mean to mu and scale its covariance
-        by cov_scale (its shape is kept)."""
-        _, u, lam, resid = self.store[c]
-        self.store[c] = (mu.to(u), u, lam * cov_scale,
-                         resid * cov_scale)
-
     def _set(self, c: int, mu: Tensor, cov: Tensor) -> None:
         evals, evecs = torch.linalg.eigh(cov)  # ascending
         k = min(self.rank, len(mu))
@@ -111,12 +104,6 @@ class LowRankStats:
         z1 = torch.randn(n, len(lam), generator=g).to(mu.device)
         z2 = torch.randn(n, len(mu), generator=g).to(mu.device)
         return mu + (z1 * lam.sqrt()) @ u.T + z2 * resid.sqrt()
-
-    def shift(self, c: int, delta: Tensor) -> None:
-        """Move the stored mean of class c (drift compensation);
-        the covariance is kept."""
-        mu, u, lam, resid = self.store[c]
-        self.store[c] = (mu + delta.to(mu), u, lam, resid)
 \end{lstlisting}
 
 \section{Training the Head Copy}

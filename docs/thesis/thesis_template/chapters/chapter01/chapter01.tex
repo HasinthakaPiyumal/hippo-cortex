@@ -9,7 +9,7 @@
 \section{Background}
 \label{sec:background}
 
-In a conventional training setting, a neural network is trained on a fixed dataset before deployment. Resource-constrained edge devices such as autonomous robots must adapt to new object types, environments and tasks throughout their operating lives. Storage limits and privacy concerns restrict the images a device can retain. Limited on-board computing capacity also makes it impractical to retrain the model from scratch for each new task. \emph{Continual learning} (CL) addresses the need to learn new classes while retaining the ability to recognise previously learned classes \cite{langeContinualLearningSurvey2021,wangComprehensiveSurveyContinual2024}.
+In a conventional training setting, a neural network is trained on a fixed dataset before deployment. Models on resource-constrained edge devices must adapt to new object types, environments and tasks throughout their operating lives. Storage limits and privacy concerns restrict the images a device can retain. Limited on-board computing capacity also makes it impractical to retrain the model from scratch for each new task. \emph{Continual learning} (CL) addresses the need to learn new classes while retaining the ability to recognise previously learned classes \cite{langeContinualLearningSurvey2021,wangComprehensiveSurveyContinual2024}.
 
 The main problem in continual learning is \emph{catastrophic forgetting} \cite{kirkpatrickOvercomingCatastrophicForgetting2017}. As training adjusts the network's weights to fit new data, performance on earlier tasks can deteriorate substantially. The model must balance its ability to learn new information (plasticity) with its ability to retain previously acquired knowledge (stability).
 
@@ -82,25 +82,25 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \label{subsec:limitations}
 
 \begin{itemize}
-    \item The comparison covers the two Mamba methods, a frozen backbone, simple class-statistics heads (NCM, FeCAM) and, on ImageNet-R, an SLCA-style head. The full SLCA method \cite{zhang2023slca}, RanPAC \cite{mcdonnell2023ranpac}, LDC \cite{gomezvilla2024ldc}, AdaGauss \cite{rypesc2024adagauss} and EFC \cite{magistri2024efc} were not run on the same backbone.
-    \item Only one backbone (Vim-small) was used, and sleep was added to Inf-SSM on ImageNet-R only.
-    \item The Caltech-256 experiments, the 20-task experiments, the experiment without null-space projection and some diagnostic experiments used a single seed. All CIFAR-100 runs used the same class order across seeds.
+    \item All experiments used one backbone (Vim-small), and sleep was added to Inf-SSM on ImageNet-R only.
+    \item The comparison covers methods that were run on this backbone. Several related methods, such as RanPAC and the full SLCA method, were not.
+    \item The main experiments used three seeds, and several additional experiments used one. Every run used the standard class order of its dataset.
     \item HippoCortex stores per-class feature statistics, which the original Inf-SSM protocol prohibits.
-    \item Under the Inf-SSM setup, the best epoch for each task was selected using held-out images from the newest task. This procedure favours the newest classes in the plain head. A fixed training duration was not evaluated.
-    \item The method has yet to be evaluated on robotic hardware. Runtime was measured on a training GPU, and memory was calculated from the number of stored values.
+    \item The method was evaluated on image benchmarks and not on an edge device.
 \end{itemize}
+Section~\ref{sec:limitations} discusses the limitations in more detail.
 
 \section{Significance of the Study}
 \label{sec:significance}
 
 Retraining the classifier alone can recover much of the accuracy lost by a Mamba-based continual learner, making the classifier a promising focus for further research. In the experiments, sleep replay improved accuracy for both Mamba-based learners without changing backbone training. It required a few megabytes for class traces, stored no images and added an estimated two minutes or less per task to about 65 minutes of awake training on CIFAR-100 (Section~\ref{sec:res_cost}).
 
-The study also identifies when the benefits of drift correction justify its cost, and it marks the limits of the approach. Drift correction reduces accuracy on the newest task. On longer sequences, final accuracy is lower with the drift map than with replay alone. On CIFAR-100, a frozen backbone with the same sleep phase achieves comparable accuracy to HippoCortex. These findings motivate further work on retaining accuracy on the newest task and on longer sequences.
+The study also identifies when drift correction is worth its cost. In these experiments, the drift map helped most with the learner whose features changed substantially. When the features remained stable, replay alone provided most of the gain, and the map improved accuracy on earlier tasks at the expense of the newest task.
 
 \section{Research Contributions}
 \label{sec:research_contributions}
 
-Most components of HippoCortex come from earlier work: Gaussian class replay from SLCA \cite{zhang2023slca}, a learned mapping between feature spaces from LDC \cite{gomezvilla2024ldc}, covariance adaptation from AdaGauss \cite{rypesc2024adagauss} and the null-space projection of Mamba-CL. This thesis combines them in Mamba-based continual learners and investigates when each component improves performance. It makes four contributions:
+HippoCortex builds on earlier work: Gaussian class replay from SLCA \cite{zhang2023slca}, a learned mapping between feature spaces from LDC \cite{gomezvilla2024ldc}, covariance adaptation from AdaGauss \cite{rypesc2024adagauss} and the null-space projection of Mamba-CL. This thesis combines them in Mamba-based continual learners and investigates when each component improves performance. It makes four contributions:
 \begin{enumerate}
     \item \textbf{A diagnosis of forgetting in Mamba continual learners.} Comparisons using the same backbone and oracle experiments with real features quantify how much accuracy can be recovered by retraining the classifier alone.
     \item \textbf{A compact replay method that works as a plug-in.} The method combines low-rank traces requiring 27.7\,KB per class, an affine drift map fitted in closed form with regularisation towards the identity, and a separate copy of the classifier. The base learner's training rule remains unchanged.
