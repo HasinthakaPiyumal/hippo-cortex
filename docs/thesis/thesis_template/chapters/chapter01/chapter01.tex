@@ -92,7 +92,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
     \item The Caltech-256 runs, the 20-task runs, the run without null-space projection and some diagnostic runs use one seed, and all CIFAR-100 seeds share one class order.
     \item We store per-class feature statistics. Inf-SSM's own setting is stricter and does not allow this.
     \item In Inf-SSM's setup, the best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. We did not test a fixed epoch.
-    \item The method has not been run on robot hardware. Memory and time were measured on a training GPU.
+    \item The method has not been run on robot hardware. Time was measured on a training GPU, and memory was calculated from the stored numbers.
 \end{itemize}
 
 \section{Significance of the Study}
@@ -100,7 +100,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 
 \begin{itemize}
     \item \textbf{A clear diagnosis.} We show, with numbers, that much of the accuracy a Mamba continual learner loses can be won back by retraining only its classifier. This tells future work where to look.
-    \item \textbf{A low-cost plug-in fix.} The sleep phase needs 2.8\,MB for 100 classes, stores no images, and takes under a minute per task. It does not change how the backbone is trained, and it improved both Mamba methods.
+    \item \textbf{A low-cost plug-in fix.} The stored traces take 2.8\,MB for 100 classes, no images are kept, and the sleep phase takes under a minute per task. It does not change how the backbone is trained, and it improved both Mamba methods.
     \item \textbf{When to correct drift.} The value of the drift map grows with how far the backbone drifts: small with Mamba-CL, essential with Inf-SSM. This tells practitioners when drift correction is worth its cost.
     \item \textbf{Known limits.} We also show where the method falls short: the newest task gets weaker, on long sequences the drift map stops helping, and on CIFAR-100 a frozen backbone with the same sleep phase comes close. These results point to the next steps.
 \end{itemize}

@@ -57,7 +57,7 @@ Table~\ref{tab:objectives} goes back to the five objectives of Section~\ref{sec:
     \item \textbf{Few comparisons.} We compared with the two Mamba methods, a frozen backbone, NCM and FeCAM heads and an SLCA-style head, the last on ImageNet-R only and without SLCA's logit normalisation. The full SLCA method \cite{zhang2023slca}, RanPAC \cite{mcdonnell2023ranpac}, LDC \cite{gomezvilla2024ldc}, AdaGauss \cite{rypesc2024adagauss} and EFC \cite{magistri2024efc} were not run on Vim-small.
     \item \textbf{One backbone, some single-seed runs.} All results use Vim-small, and Inf-SSM with sleep was run on ImageNet-R only. Caltech-256, the 20-task runs, the run without projection, the latent replay run, the oracle run and joint training use one seed, and all CIFAR-100 seeds share one class order.
     \item \textbf{Epoch choice.} In Inf-SSM's setup the best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. A fixed epoch might narrow the gap between the plain head and sleep.
-    \item \textbf{Training GPU only.} Memory and time were measured on a training GPU, not on robot hardware.
+    \item \textbf{Training GPU only.} Time was measured on a training GPU, not on robot hardware, and memory was calculated from the stored numbers.
 \end{itemize}
 
 \section{Future Work}
