@@ -3,7 +3,7 @@
 \chapter{Source Code}
 \label{app:code}
 
-This appendix gives the link to the project repository and shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder.
+This appendix gives the link to the project repository and shows the core parts of the sleep phase, taken from the file \code{sleep.py} in the \code{hippocortex/cl} folder. Section~\ref{sec:method_overview} describes these parts.
 
 \section{Project Repository}
 \label{sec:app_repo}
@@ -12,14 +12,14 @@ The full code, with its 491 tests, is in a public GitHub repository:
 \begin{center}
     \url{https://github.com/HasinthakaPiyumal/hippo-cortex}
 \end{center}
-The \code{hippocortex} folder holds the sleep phase and the original framework, and \code{baselines} the training code of Mamba-CL and Inf-SSM. The other main folders are \code{notebooks} (the Kaggle notebooks that start the runs), \code{tests} (the automated tests), and \code{docs} (the notes and the source of this thesis).
+The \code{hippocortex} folder holds the sleep phase and the original framework, and \code{baselines} the training code of Mamba-CL and Inf-SSM.
 
 \section{Drift Map}
 \label{sec:app_drift}
 
-The drift map of Equation~\ref{eq:map}: one ridge regression towards the identity, solved in closed form. The code keeps features as rows, so it writes the map as $xA + b$, the row form of $A^\top z + b$. Some long lines are wrapped to fit the page.
+Listing~\ref{lst:app_drift} implements the drift map of Equation~\ref{eq:map}. The code keeps features as rows, so it writes the map as $xA + b$, the row form of $A^\top z + b$. Some long lines are wrapped.
 
-\begin{lstlisting}[language=Python, caption={Fitting the drift map.}, label={lst:app_drift}]
+\begin{lstlisting}[language=Python, caption={Fitting the drift map}, label={lst:app_drift}]
 def fit_drift_map(old: Tensor, new: Tensor,
                   ridge: float) -> tuple[Tensor, Tensor]:
     """
@@ -39,15 +39,14 @@ def fit_drift_map(old: Tensor, new: Tensor,
     eye = torch.eye(d, dtype=xtx.dtype, device=xtx.device)
     a = torch.linalg.solve(xtx + lam * eye, xc.T @ yc + lam * eye)
     return a.float(), (my - mx @ a).float()
-
 \end{lstlisting}
 
 \section{Class Traces}
 \label{sec:app_code_trace}
 
-The per-class trace: building it from features, moving it through the drift map (Equation~\ref{eq:move}), and drawing synthetic features (Equation~\ref{eq:sample}).
+The class \code{LowRankStats} holds the per-class traces and is shown in two parts. Listing~\ref{lst:app_trace} builds a trace from features and moves it through the drift map (Equation~\ref{eq:move}). Listing~\ref{lst:app_trace2} splits a covariance into directions and residual variance and draws synthetic features (Equation~\ref{eq:sample}).
 
-\begin{lstlisting}[language=Python, caption={The low-rank class trace.}, label={lst:app_trace}]
+\begin{lstlisting}[language=Python, caption={The low-rank class trace: building and moving}, label={lst:app_trace}]
 class LowRankStats:
     """Per-class mean, top-k eigenvectors / eigenvalues of the
     covariance, and the residual diagonal.
@@ -85,7 +84,10 @@ class LowRankStats:
         if extra_cov is not None:
             cov = cov + extra_cov.to(cov)
         self._set(c, mu @ a + b, (cov + cov.T) / 2)
+\end{lstlisting}
 
+\clearpage
+\begin{lstlisting}[language=Python, caption={The low-rank class trace (continued): factorisation and sampling}, label={lst:app_trace2}]
     def move(self, c: int, mu: Tensor, cov_scale: float) -> None:
         """Set class c's mean to mu and scale its covariance
         by cov_scale (its shape is kept)."""
@@ -120,7 +122,9 @@ class LowRankStats:
 \section{Training the Head Copy}
 \label{sec:app_head}
 
-\begin{lstlisting}[language=Python, caption={One sleep: training the head copy on synthetic features.}, label={lst:app_head}]
+Listing~\ref{lst:app_head} shows the training loop of the sleep phase, which updates only the head copy.
+
+\begin{lstlisting}[language=Python, caption={One sleep: training the head copy on synthetic features}, label={lst:app_head}]
     def _train_head(self, head: nn.Linear, x: Tensor, y: Tensor,
                     hi: int) -> float:
         """CE over logits[:, :hi]: only rows < hi get a gradient

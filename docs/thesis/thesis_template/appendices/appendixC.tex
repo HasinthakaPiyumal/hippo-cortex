@@ -9,7 +9,7 @@ The code has two parts. The first is the original HippoCortex framework: a train
 
 \begin{table}[H]
     \centering
-    \caption{Contributions of each member.}
+    \caption[Contributions of each member]{Contributions of each member.}
     \label{tab:contributions}
     \footnotesize
     \renewcommand{\arraystretch}{1.2}
@@ -21,7 +21,7 @@ The code has two parts. The first is the original HippoCortex framework: a train
         Project structure, configuration, dataset download and training skeleton. Ports of Inf-SSM and Mamba-CL to Vim-small, with checkpointing and resume. ImageNet-R loader. Consolidation phase of the framework. Sleep phase: class traces, drift map, head variants and oracles. Kaggle notebooks, the training runs and the analysis of their results. Thesis text and figures. \\
         \midrule
         Praveen Dedigama \newline SE/2021/031 &
-        Mamba backbone wrapper with hidden-state extraction. Null-space projector with its SVD-based update, and later the per-parameter projection in the framework trainer. De-focus Mamba backbone and the joint training phase. Replay through the shared head by distilling old outputs. A first version of the weight-aligning baseline. \\
+        Mamba backbone wrapper with hidden-state extraction. Null-space projector with its update based on singular value decomposition (SVD), and later the per-parameter projection in the framework trainer. De-focus Mamba backbone and the joint training phase. Replay through the shared head by distilling old outputs. A first version of the weight-aligning baseline. \\
         \midrule
         Induwara Mihisara \newline SE/2021/025 &
         Split-CIFAR100 data loader. Statistics buffer that stores the mean and variance of old features. Generator that replays old features (CVAE), with its tests. Hardening of the null-space projector and its multi-task tests. \\

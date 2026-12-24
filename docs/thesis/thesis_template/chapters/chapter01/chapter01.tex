@@ -9,15 +9,15 @@
 \section{Background}
 \label{sec:background}
 
-A neural network is usually trained once, on a fixed dataset, and then used. Edge devices with limited resources, such as autonomous robots, need more than that. Over its lifetime such a device meets new object types, new places and new tasks. It cannot keep every image it has seen, because storage is limited and the images may be private. It also cannot retrain from scratch each time, because its on-board computer is small. What is needed is a model that learns new things as they come and still remembers the old ones. This is called \emph{continual learning} (CL) \cite{langeContinualLearningSurvey2021,wangComprehensiveSurveyContinual2024}.
+A neural network is usually trained once, on a fixed dataset, and then used. Edge devices with limited resources, such as autonomous robots, need more than that. Over its lifetime such a device encounters new object types, new places and new tasks. It cannot keep every image it has seen, because storage is limited and the images may be private. It also cannot retrain from scratch each time, because its on-board computer is small. What is needed is a model that learns new classes as they arrive and still recognises the old ones. This is called \emph{continual learning} (CL) \cite{langeContinualLearningSurvey2021,wangComprehensiveSurveyContinual2024}.
 
 The main problem in continual learning is \emph{catastrophic forgetting} \cite{kirkpatrickOvercomingCatastrophicForgetting2017}. When a network is trained on new data, its weights move to fit that data, and it often loses most of what it knew before. The model has to stay flexible enough to learn (plasticity) but stable enough to remember (stability), and these two pull in opposite directions.
 
 In this thesis the data comes as a sequence of \emph{tasks}. Each task brings a new group of classes, for example ten new object types. After each task the model must recognise every class it has seen so far, and at test time it is not told which task an image came from. This setting is called \emph{class-incremental learning} (CIL) \cite{venThreeScenariosContinual2019}, and it is the hardest of the common CL settings.
 
-For the model itself we use a \emph{state space model} (SSM). Mamba \cite{guMambaLinearTimeSequence2024} is an SSM whose cost grows only linearly with the length of the input, and Vision Mamba (Vim) \cite{zhuVisionMambaEfficient2024} applies it to images. This makes it a good fit for devices that have to process long streams of data on limited hardware. Two recent methods adapt Mamba to continual learning: Mamba-CL \cite{chengMambaCLOptimizingSelective2025} and Inf-SSM \cite{leeExemplarFreeContinualLearning2026}. Both store no images.
+This work adopts a \emph{state space model} (SSM). Mamba \cite{guMambaLinearTimeSequence2024} is an SSM whose cost grows only linearly with the length of the input, and Vision Mamba (Vim) \cite{zhuVisionMambaEfficient2024} applies it to images. This makes it suitable for devices that have to process long streams of data on limited hardware. Two recent methods adapt Mamba to continual learning: Mamba-CL \cite{chengMambaCLOptimizingSelective2025} and Inf-SSM \cite{leeExemplarFreeContinualLearning2026}. Both store no images.
 
-Our idea comes from the brain. During the day, the hippocampus quickly records new experiences. During sleep it replays them, in short bursts called sharp-wave ripples, and this replay is thought to move the memories into the neocortex for long-term storage \cite{wilson1994reactivation,buzsakiHippocampalSharpWaveripple2015,mcclelland1995cls}. We give the model a similar \emph{sleep phase} after each task. Figure~\ref{fig:research_framework} shows the full loop, which we call HippoCortex.
+The proposed method is inspired by memory consolidation in the brain. During the day, the hippocampus quickly records new experiences. During sleep it replays them, in short bursts called sharp-wave ripples, and this replay is thought to move the memories into the neocortex for long-term storage \cite{wilson1994reactivation,buzsakiHippocampalSharpWaveripple2015,mcclelland1995cls}. A similar \emph{sleep phase} is introduced here after each task. Figure~\ref{fig:research_framework} shows the full loop of the resulting method, named HippoCortex.
 
 \begin{figure}[ht]
     \centering
@@ -29,16 +29,16 @@ Our idea comes from the brain. During the day, the hippocampus quickly records n
 \section{Problem Statement}
 \label{sec:problem_statement}
 
-Running Mamba-CL on CIFAR-100 split into ten tasks shows where the problem lies (Figure~\ref{fig:til_cil}). This run uses the training setup of Inf-SSM, in which all methods are compared (Section~\ref{sec:data_collection}). When the model is told which task an image comes from (task-incremental accuracy, TIL), it still classifies 96.5\% of the test images correctly after all ten tasks. When it is not told (class-incremental accuracy, CIL), it gets only 62.3\% right.
+Running Mamba-CL on CIFAR-100 split into ten tasks shows where the problem lies (Figure~\ref{fig:til_cil}). This run uses the training setup of Inf-SSM, in which all methods are compared (Section~\ref{sec:data_collection}). When the model is told which task an image comes from (task-incremental accuracy, TIL), it still classifies 96.5\% of the test images correctly after all ten tasks. When it is not told (class-incremental accuracy, CIL), it achieves only 62.3\% accuracy.
 
 \begin{figure}[ht]
     \centering
     \includegraphics[width=0.8\linewidth]{fig_til_cil}
-    \caption[Mamba-CL's accuracy with and without the task given]{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), in Inf-SSM's training setup, mean of three runs; error bars show one standard deviation. The large gap suggests that the features still separate the classes, but the classifier often picks the wrong task.}
+    \caption[TIL and CIL accuracy of Mamba-CL]{Mamba-CL's final accuracy when the task is given (TIL) and when it is not (CIL), in Inf-SSM's training setup, mean of three runs; error bars show one standard deviation. The large gap suggests that the features still separate the classes, but the classifier often assigns images to a class of the wrong task.}
     \label{fig:til_cil}
 \end{figure}
 
-A high TIL means the features still separate the classes inside each task. What the model mostly gets wrong is the choice \emph{between} tasks, and that choice is made by the last layer, the classifier (also called the head). The head is trained only on the current task's classes, so after each task its weights favour the newest classes and the old ones lose out. TIL is an easier test than CIL, since the model picks among 10 classes instead of 100, so a high TIL alone does not prove that the backbone lost nothing. Chapter~\ref{chap:results} tests this by retraining only the head, which wins back 12.4 points. This also means the fix can be a plug-in: a method that only retrains the head can be added to a continual learner with a linear classifier without changing how that learner trains.
+A high TIL means the features still separate the classes inside each task. Most of the errors are in the choice \emph{between} tasks, and that choice is made by the last layer, the classifier (also called the head). The head is trained only on the current task's classes, so after each task its weights favour the newest classes and accuracy on the old ones falls. TIL is an easier test than CIL, since the model picks among 10 classes instead of 100, so a high TIL alone does not prove that the backbone lost nothing. Section~\ref{sec:res_main} tests this by retraining only the head, which recovers 12.4 percentage points. This also means the fix can be a plug-in: a method that only retrains the head can be added to a continual learner with a linear classifier without changing how that learner trains.
 
 Deployment on an edge device adds three limits to this problem. Old images cannot be kept, for memory and privacy reasons. Whatever is stored in their place must be small, a few megabytes. The fix should also cost far less compute than training itself.
 
@@ -47,10 +47,10 @@ Deployment on an edge device adds three limits to this problem. Old images canno
 
 The aim of this research is to reduce class-incremental forgetting in a Mamba-based continual learner without storing images. The objectives are:
 \begin{enumerate}
-    \item \textbf{O1:} Reproduce Mamba-CL and Inf-SSM with Vision Mamba, and find out where their forgetting comes from.
-    \item \textbf{O2:} Design a small per-class memory (a ``trace'') that can stand in for the stored features of a class.
+    \item \textbf{O1:} Reproduce Mamba-CL and Inf-SSM with Vision Mamba, and diagnose the source of their forgetting.
+    \item \textbf{O2:} Design a small per-class memory (a ``trace'') that can replace the stored features of a class.
     \item \textbf{O3:} Build a sleep phase that replays these traces to retrain the classifier after each task.
-    \item \textbf{O4:} Keep the traces up to date as the backbone keeps changing.
+    \item \textbf{O4:} Keep the traces up to date as the backbone changes.
     \item \textbf{O5:} Test the method on CIFAR-100, ImageNet-R and Caltech-256, in both methods' training setups, over several random seeds and on longer task sequences, and add it to a second learner, Inf-SSM, to check that it works as a plug-in.
 \end{enumerate}
 
@@ -60,7 +60,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \begin{enumerate}
     \item \textbf{RQ1:} In a Mamba continual learner, is forgetting mainly in the backbone or in the classifier?
     \item \textbf{RQ2:} Can a small summary of each class, with no images, replace stored features for retraining the classifier?
-    \item \textbf{RQ3:} What limits this replay, can a simple linear map fix it, and when is that map worth using?
+    \item \textbf{RQ3:} What limits this replay, can a simple linear map fix it, and when is that map beneficial?
     \item \textbf{RQ4:} Do the gains hold across datasets, training setups, longer task sequences and other continual learners?
 \end{enumerate}
 
@@ -72,7 +72,7 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 
 \begin{itemize}
     \item \textbf{Setting:} class-incremental learning with clear task boundaries during training and no task label at test time.
-    \item \textbf{Model:} Vision Mamba small (Vim-small) \cite{zhuVisionMambaEfficient2024}, starting from ImageNet weights. Its features have 384 numbers.
+    \item \textbf{Model:} Vision Mamba small (Vim-small) \cite{zhuVisionMambaEfficient2024}, starting from ImageNet weights. It produces 384-dimensional features.
     \item \textbf{Data:} CIFAR-100 \cite{krizhevsky2009cifar} in 10 and 20 tasks, ImageNet-R \cite{hendrycksManyFacesRobustness2021} in 10 and 20 tasks, and Caltech-256 \cite{griffin2007caltech} in 10 tasks.
     \item \textbf{Learners:} Mamba-CL in two training setups, and Inf-SSM, each with and without the sleep phase.
     \item \textbf{Hardware:} all runs used two NVIDIA T4 GPUs on Kaggle. A 10-task CIFAR-100 run takes about 12 hours.
@@ -82,22 +82,22 @@ The aim of this research is to reduce class-incremental forgetting in a Mamba-ba
 \label{subsec:limitations}
 
 \begin{itemize}
-    \item We compare with the two Mamba methods, a frozen backbone, simple class-statistics heads (NCM, FeCAM) and, on ImageNet-R, an SLCA-style head. The full SLCA method \cite{zhang2023slca}, RanPAC \cite{mcdonnell2023ranpac}, LDC \cite{gomezvilla2024ldc}, AdaGauss \cite{rypesc2024adagauss} and EFC \cite{magistri2024efc} were not run on the same backbone.
+    \item The comparison covers the two Mamba methods, a frozen backbone, simple class-statistics heads (NCM, FeCAM) and, on ImageNet-R, an SLCA-style head. The full SLCA method \cite{zhang2023slca}, RanPAC \cite{mcdonnell2023ranpac}, LDC \cite{gomezvilla2024ldc}, AdaGauss \cite{rypesc2024adagauss} and EFC \cite{magistri2024efc} were not run on the same backbone.
     \item Only one backbone (Vim-small) was used, and sleep was added to Inf-SSM on ImageNet-R only.
     \item The Caltech-256 runs, the 20-task runs, the run without null-space projection and some diagnostic runs use one seed, and all CIFAR-100 seeds share one class order.
-    \item We store per-class feature statistics. Inf-SSM's own setting is stricter and does not allow this.
-    \item In Inf-SSM's setup, the best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. We did not test a fixed epoch.
-    \item The method has not been run on robot hardware. Time was measured on a training GPU, and memory was calculated from the stored numbers.
+    \item Per-class feature statistics are stored. Inf-SSM's own setting is stricter and does not allow this.
+    \item In Inf-SSM's setup, the best epoch of each task is picked on the newest task's held-out images, which favours the newest classes in the plain head. A fixed epoch was not tested.
+    \item The method has not been run on robot hardware. Time was measured on a training GPU, and memory was calculated from the number of stored values.
 \end{itemize}
 
 \section{Significance of the Study}
 \label{sec:significance}
 
-This study contributes a diagnosis and a low-cost fix. The diagnosis is that much of the accuracy a Mamba continual learner loses can be won back by retraining only its classifier, which tells future work where to look. The fix is a sleep phase that can be added to an existing learner. It keeps a few megabytes of class traces and no images, takes under a minute per task, and does not change how the backbone is trained. It improved both Mamba methods.
+This study contributes a diagnosis and a low-cost fix. The diagnosis is that much of the accuracy a Mamba continual learner loses can be recovered by retraining only its classifier, which gives future research a specific target. The fix is a sleep phase that can be added to an existing learner. It keeps a few megabytes of class traces and no images, takes under a minute per task, and does not change how the backbone is trained. It improved both Mamba methods.
 
-The study also shows when drift correction is worth its cost. The value of the drift map grows with how far the backbone drifts: it is small with Mamba-CL and essential with Inf-SSM. Finally, the results mark the limits of the approach. The newest task gets weaker, on long sequences the drift map ends below replay without it, and on CIFAR-100 a frozen backbone with the same sleep phase comes close. These limits point to the next steps.
+The study also shows when drift correction justifies its cost. The value of the drift map grows with how far the backbone drifts: it is small with Mamba-CL and essential with Inf-SSM. Finally, the results mark the limits of the approach. The newest task gets weaker, on long sequences the drift map ends below replay without it, and on CIFAR-100 a frozen backbone with the same sleep phase achieves comparable accuracy. These limits point to the next steps.
 
 \section{Thesis Organization}
 \label{sec:organization}
 
-\textbf{Chapter 2} explains the background: continual learning, state space models, null-space training, feature replay and drift compensation. \textbf{Chapter 3} describes HippoCortex and how we tested it. \textbf{Chapter 4} gives the results and looks at why the method works and where it fails. \textbf{Chapter 5} sums up the findings and the future work.
+\textbf{Chapter 2} explains the background: continual learning, state space models, null-space training, feature replay and drift compensation. \textbf{Chapter 3} describes HippoCortex and the evaluation protocol. \textbf{Chapter 4} presents the results and analyses why the method works and where it fails. \textbf{Chapter 5} summarises the findings and outlines future work.

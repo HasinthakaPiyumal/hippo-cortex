@@ -10,7 +10,7 @@ Table~\ref{tab:app_curve} gives the numbers behind Figure~\ref{fig:aa_curve}: av
 
 \begin{table}[H]
     \centering
-    \caption{Average accuracy (\%) after each task, CIFAR-100, 10 tasks.}
+    \caption[Average accuracy after each task]{Average accuracy (\%) after each task, CIFAR-100, 10 tasks.}
     \label{tab:app_curve}
     \small
     \begin{tabular}{lcccccccccc}
@@ -48,6 +48,8 @@ Table~\ref{tab:app_lastrow} gives the numbers behind Figure~\ref{fig:lastrow}: t
 
 \section{Trace Width and Position}
 \label{sec:app_trace}
+
+Table~\ref{tab:app_trace} gives the numbers behind Figure~\ref{fig:trace_width} and the distance of each stored mean from the true mean.
 
 \begin{table}[H]
     \centering
@@ -102,7 +104,7 @@ Table~\ref{tab:app_oracle} gives the numbers behind Figure~\ref{fig:oracle}, fro
 \section{Statistical Tests}
 \label{sec:app_tests}
 
-Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero. We also run many tests and do not correct for their number, so a single $p$ near 0.05 should not be read as strong evidence.
+Table~\ref{tab:app_tests} gives paired $t$-tests over the three seeds (0, 10 and 100, two-sided) for the main comparisons of Chapter~\ref{chap:results}. ``Map'' is HippoCortex, ``stale'' is sleep replay only, and ``plain'' is the base learner's own head. With three seeds a test has little power, so a $p$ above 0.05 means the difference is not shown, not that it is zero. Multiple tests are conducted without a correction for their number, so a single $p$ near 0.05 should not be read as strong evidence.
 
 \begin{table}[H]
     \centering

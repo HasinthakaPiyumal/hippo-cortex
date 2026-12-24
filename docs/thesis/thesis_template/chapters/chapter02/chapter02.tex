@@ -9,31 +9,31 @@
 \section{Overview}
 \label{sec:overview}
 
-This chapter covers the ideas HippoCortex is built on. We start with the continual learning problem and how it is measured (Section~\ref{sec:cl_problem}), then the main families of methods (Section~\ref{sec:existing_approaches}). Section~\ref{sec:ssm} explains state space models and Mamba, and Section~\ref{sec:cl_ssm} the two continual learning methods for Mamba that we compare with. Sections~\ref{sec:class_stats} and~\ref{sec:drift} cover the two lines of work closest to ours: keeping class statistics instead of images, and correcting them when the model changes. Section~\ref{sec:sleep_bio} gives the biological idea behind the sleep phase, and Section~\ref{sec:research_gap} states the gap this thesis fills.
+This chapter reviews the ideas on which HippoCortex is built. Section~\ref{sec:cl_problem} defines the continual learning problem and its metrics, and Section~\ref{sec:existing_approaches} covers the main families of methods. Section~\ref{sec:ssm} explains state space models and Mamba, and Section~\ref{sec:cl_ssm} the two continual learning methods for Mamba that serve as baselines. Sections~\ref{sec:class_stats} and~\ref{sec:drift} cover the two most closely related lines of work: keeping class statistics instead of images, and correcting them when the model changes. Section~\ref{sec:sleep_bio} gives the biological idea behind the sleep phase, and Section~\ref{sec:research_gap} states the gap this thesis fills.
 
 \section{The Continual Learning Problem}
 \label{sec:cl_problem}
 
-\subsection{Tasks and settings}
-A model $f_\theta$ learns a sequence of tasks $T_1, T_2, \dots, T_K$. Task $T_t$ comes with its own training data $D_t$. While learning task $t$, the model cannot see the data of earlier tasks. Ideally, after task $t$ it should do well on everything seen so far:
+\subsection{Tasks and Settings}
+A model $f_\theta$ learns a sequence of tasks $T_1, T_2, \dots, T_K$. Task $T_t$ comes with its own training data $D_t$. While learning task $t$, the model cannot see the data of earlier tasks. Ideally, after task $t$ it should achieve a low loss on all tasks seen so far, as in Equation~\ref{eq:cl_objective}:
 \begin{equation}
     \min_\theta \sum_{i=1}^{t} \mathbb{E}_{(x, y) \sim D_i} \left[ \mathcal{L}(f_\theta(x), y) \right],
     \label{eq:cl_objective}
 \end{equation}
-even though only $D_t$ is available. Van de Ven and Tolias \cite{venThreeScenariosContinual2019} describe three settings: task-incremental, domain-incremental and class-incremental learning. We use the first and the third. In \emph{task-incremental} learning (TIL) the model is told the task at test time and only has to pick a class inside it. In \emph{class-incremental} learning (CIL) it is not told, and must pick among all classes seen so far. CIL is much harder, because the model must also compare classes that were never trained together. This thesis works on CIL, and we also report TIL because the gap between the two is informative (Chapter~\ref{chap:introduction}).
+even though only $D_t$ is available. Van de Ven and Tolias \cite{venThreeScenariosContinual2019} describe three settings: task-incremental, domain-incremental and class-incremental learning. The first and the third are used here. In \emph{task-incremental} learning (TIL) the model is told the task at test time and only has to pick a class inside it. In \emph{class-incremental} learning (CIL) it is not told, and must pick among all classes seen so far. CIL is much harder, because the model must also compare classes that were never trained together. This thesis focuses on CIL, and TIL is also reported because the gap between the two is informative (Section~\ref{sec:problem_statement}).
 
-We also work in the \emph{exemplar-free} setting: no images of earlier tasks may be stored.
+The setting is also \emph{exemplar-free}: no images of earlier tasks may be stored.
 
-\subsection{How forgetting is measured}
+\subsection{Evaluation Metrics}
 \label{sec:metrics}
-Let $a_{t,j}$ be the accuracy on the test images of task $j$ after the model has learned task $t$, predicting over all classes seen so far. For $T$ tasks we use three measures, as Inf-SSM does \cite{leeExemplarFreeContinualLearning2026}:
+Let $a_{t,j}$ be the accuracy on the test images of task $j$ after the model has learned task $t$, predicting over all classes seen so far. For $T$ tasks, three metrics are adopted, following Inf-SSM \cite{leeExemplarFreeContinualLearning2026}. They are defined in Equations~\ref{eq:metric_aa} to~\ref{eq:metric_fm}:
 \begin{itemize}
-    \item \textbf{Average accuracy (AA)}, the main number: the mean accuracy over all tasks after the last one.
+    \item \textbf{Average accuracy (AA)}, the primary metric: the mean accuracy over all tasks after the last one.
     \begin{equation}
         AA = \frac{1}{T} \sum_{j=1}^{T} a_{T,j}
         \label{eq:metric_aa}
     \end{equation}
-    \item \textbf{Average incremental accuracy (AIA)}: the average of the accuracy after every task, so it also rewards doing well along the way.
+    \item \textbf{Average incremental accuracy (AIA)}: the average of the accuracy after every task, so it also rewards high accuracy at the intermediate steps.
     \begin{equation}
         AIA = \frac{1}{T} \sum_{t=1}^{T} \frac{1}{t} \sum_{j=1}^{t} a_{t,j}
         \label{eq:metric_aia}
@@ -50,20 +50,20 @@ Let $a_{t,j}$ be the accuracy on the test images of task $j$ after the model has
 \label{sec:existing_approaches}
 
 \subsection{Regularisation}
-These methods add a penalty that stops important weights from changing. Elastic Weight Consolidation (EWC) \cite{kirkpatrickOvercomingCatastrophicForgetting2017} estimates how important each weight is with the Fisher information $F$ and adds
+These methods add a penalty that stops important weights from changing. Elastic Weight Consolidation (EWC) \cite{kirkpatrickOvercomingCatastrophicForgetting2017} estimates how important each weight is with the Fisher information $F$ and adds the penalty in Equation~\ref{eq:ewc_loss}:
 \begin{equation}
     \mathcal{L}_{\text{EWC}}(\theta) = \mathcal{L}_{\text{new}}(\theta) + \sum_{j} \frac{\lambda}{2} F_{j} (\theta_j - \theta_{j,\text{old}})^2 .
     \label{eq:ewc_loss}
 \end{equation}
-Regularisation needs little memory, but in CIL it usually does poorly: it protects weights, while the main problem in CIL is that the classifier cannot compare old and new classes.
+Regularisation needs little memory, but in CIL it typically underperforms: it protects weights, while the main problem in CIL is that the classifier cannot compare old and new classes.
 
 \subsection{Replay}
-Replay methods mix data of old tasks into the training of new ones. The simplest kind keeps a buffer of old images (exemplars) \cite{riemer2019learning}. This works well, but our setting does not allow stored images. \emph{Generative replay} trains a generator to produce synthetic old data instead. Deep Generative Replay \cite{shinContinualLearningDeep2017} generates images, which is expensive and gets worse as the generator itself is retrained. Brain-inspired replay \cite{vandeven2020brain} replays internal features with a conditional variational autoencoder (CVAE) \cite{sohnLearningStructuredOutput2015}, which costs much less. Our first design followed this idea; Chapter~\ref{chap:results} shows why we moved away from it.
+Replay methods mix data of old tasks into the training of new ones. The simplest kind keeps a buffer of old images (exemplars) \cite{riemer2019learning}. This works well, but the exemplar-free setting does not allow stored images. \emph{Generative replay} trains a generator to produce synthetic old data instead. Deep Generative Replay \cite{shinContinualLearningDeep2017} generates images, which is expensive and gets worse as the generator itself is retrained. Brain-inspired replay \cite{vandeven2020brain} replays internal features with a conditional variational autoencoder (CVAE) \cite{sohnLearningStructuredOutput2015}, which costs much less. The initial design of this project followed this idea; Section~\ref{sec:res_trace_choice} shows why it was replaced.
 
-\subsection{Correcting the classifier's bias}
-In CIL a shared classifier favours the newest classes, because they are trained while the old ones are absent. Several methods correct this bias directly. LUCIR \cite{hou2019lucir} normalises the head and rebalances it, BiC \cite{wu2019bic} learns a bias correction on held-out data, IL2M \cite{belouadah2019il2m} rescales old-class scores with stored statistics, and weight aligning (WA) \cite{zhao2020wa} scales the head rows of new classes to the size of the old rows. Most of these keep some old images. LwF \cite{li2017lwf} uses distillation instead, and iCaRL \cite{rebuffi2017icarl} classifies with class means. Our sleep phase attacks the same bias by retraining the head on replayed features, and Chapter~\ref{chap:results} compares it with WA.
+\subsection{Correcting Classifier Bias}
+In CIL a shared classifier favours the newest classes, because they are trained while the old ones are absent. Several methods correct this bias directly. LUCIR \cite{hou2019lucir} normalises the head and rebalances it, BiC \cite{wu2019bic} learns a bias correction on held-out data, IL2M \cite{belouadah2019il2m} rescales old-class scores with stored statistics, and weight aligning (WA) \cite{zhao2020wa} scales the head rows of new classes to the size of the old rows. Most of these keep some old images. LwF \cite{li2017lwf} uses distillation instead, and iCaRL \cite{rebuffi2017icarl} classifies with class means. The sleep phase of HippoCortex addresses the same bias by retraining the head on replayed features, and Section~\ref{sec:res_stability} compares it with WA.
 
-\subsection{Null-space and gradient projection}
+\subsection{Null-Space and Gradient Projection}
 These methods allow the weights to change only in directions that do not affect the outputs for old inputs. After a task, they collect the inputs $X$ of a layer on that task's data and find the main directions $U$ of these inputs. When training the next task, the gradient $g$ of the layer's weights is projected so it has no part along $U$:
 \begin{equation}
     g_{\text{proj}} = (I - U U^\top)\, g .
@@ -75,18 +75,19 @@ Table~\ref{tab:approach_comparison} compares the families on the points that mat
 
 \begin{table}[ht]
     \centering
-    \caption{Families of continual learning methods, compared on what matters for an edge device.}
+    \caption[Families of continual learning methods]{Families of continual learning methods, compared on what matters for an edge device.}
     \label{tab:approach_comparison}
     \small
+    \setlength{\tabcolsep}{3pt}
     \begin{tabular}{lccc}
         \toprule
-        \textbf{Family} & \textbf{Stores images} & \textbf{Extra memory} & \textbf{Helps the classifier} \\
+        \textbf{Family} & \textbf{Stores images} & \textbf{Extra memory} & \textbf{Mitigates classifier bias} \\
         \midrule
         Regularisation (EWC) & No & Small & Little \\
         Image replay & Yes & Large & Yes \\
         Generative image replay & No & Generator & Yes, but costly \\
         Null-space projection & No & Feature statistics & No \\
-        Class statistics replay (ours) & No & Small & Yes \\
+        Class statistics replay (proposed) & No & Small & Yes \\
         \bottomrule
     \end{tabular}
 \end{table}
@@ -94,26 +95,26 @@ Table~\ref{tab:approach_comparison} compares the families on the points that mat
 \section{State Space Models}
 \label{sec:ssm}
 
-\subsection{From a continuous system to a recurrence}
-A state space model maps an input signal $x(t)$ to an output $y(t)$ through a hidden state $h(t) \in \mathbb{R}^N$:
+\subsection{From a Continuous System to a Recurrence}
+A state space model maps an input signal $x(t)$ to an output $y(t)$ through a hidden state $h(t) \in \mathbb{R}^N$ (Equation~\ref{eq:ssm_continuous}):
 \begin{equation}
     h'(t) = A h(t) + B x(t), \qquad y(t) = C h(t).
     \label{eq:ssm_continuous}
 \end{equation}
-To work on a sequence of tokens $x_1, x_2, \dots$, the system is discretised with a step size $\Delta$. S4 \cite{guEfficientlyModelingLong2022} uses the bilinear rule for this. With the zero-order hold rule given for Mamba \cite{guMambaLinearTimeSequence2024},
+To work on a sequence of tokens $x_1, x_2, \dots$, the system is discretised with a step size $\Delta$. S4 \cite{guEfficientlyModelingLong2022} uses the bilinear rule for this. The zero-order hold rule given for Mamba \cite{guMambaLinearTimeSequence2024} leads to Equation~\ref{eq:zoh},
 \begin{equation}
     \bar{A} = \exp(\Delta A), \qquad \bar{B} = (\Delta A)^{-1}(\exp(\Delta A) - I)\, \Delta B,
     \label{eq:zoh}
 \end{equation}
-and the model becomes a simple recurrence:
+and the model becomes the recurrence in Equation~\ref{eq:ssm_discrete}:
 \begin{equation}
     h_k = \bar{A} h_{k-1} + \bar{B} x_k, \qquad y_k = C h_k .
     \label{eq:ssm_discrete}
 \end{equation}
-Running this recurrence costs time linear in the sequence length $L$, while attention in a transformer costs $\mathcal{O}(L^2)$. Diagonal forms of $A$ \cite{guptaDiagonalStateSpaces,guParameterizationInitializationDiagonal} make it simpler still.
+Running this recurrence costs time linear in the sequence length $L$, while attention in a transformer costs $\mathcal{O}(L^2)$. Diagonal forms of $A$ \cite{guptaDiagonalStateSpaces,guParameterizationInitializationDiagonal} further reduce the cost.
 
-\subsection{Mamba: making the model selective}
-In S4 the matrices $\bar{A}$, $\bar{B}$ and $C$ are the same for every token, so the model cannot decide which tokens to keep and which to ignore. Mamba \cite{guMambaLinearTimeSequence2024} makes $B$, $C$ and $\Delta$ depend on the current token:
+\subsection{Mamba: Selective State Spaces}
+In S4 the matrices $\bar{A}$, $\bar{B}$ and $C$ are the same for every token, so the model cannot decide which tokens to keep and which to ignore. Mamba \cite{guMambaLinearTimeSequence2024} makes $B$, $C$ and $\Delta$ depend on the current token, as in Equation~\ref{eq:mamba_selectivity}:
 \begin{equation}
     B_k = s_B(x_k), \quad C_k = s_C(x_k), \quad \Delta_k = \text{softplus}\big(p + s_{\Delta}(x_k)\big),
     \label{eq:mamba_selectivity}
@@ -121,93 +122,93 @@ In S4 the matrices $\bar{A}$, $\bar{B}$ and $C$ are the same for every token, so
 where $s_B$, $s_C$ and $s_\Delta$ are small linear layers. A token with a large $\Delta_k$ is written strongly into the state; one with a small $\Delta_k$ is mostly skipped. Because these values change from token to token, Mamba uses a parallel scan on the GPU to keep training fast.
 
 \subsection{Vision Mamba}
-Vision Mamba (Vim) \cite{zhuVisionMambaEfficient2024} cuts an image into $16 \times 16$ patches, turns them into a sequence of tokens, and runs Mamba blocks over it in both directions, forward and backward. A class token is read out at the end as the image feature. We use Vim-small, whose feature has $d = 384$ numbers, starting from ImageNet weights.
+Vision Mamba (Vim) \cite{zhuVisionMambaEfficient2024} cuts an image into $16 \times 16$ patches, turns them into a sequence of tokens, and runs Mamba blocks over it in both directions, forward and backward. A class token is read out at the end as the image feature. This thesis adopts Vim-small, which produces features with $d = 384$ dimensions, starting from ImageNet weights.
 
 \section{Continual Learning for State Space Models}
 \label{sec:cl_ssm}
 
-\textbf{Mamba-CL.} Cheng et al.\ \cite{chengMambaCLOptimizingSelective2025} apply null-space projection (Equation~\ref{eq:null_space_projection}) to the parameters of Mamba's selective SSM. They derive conditions under which the outputs for old inputs stay the same and project the gradient of each parameter accordingly. A threshold $\eta$ sets how much of the old input space is protected. Mamba-CL reports strong results on CIFAR-100 and ImageNet-R without stored images. We use its training as our main awake phase.
+\textbf{Mamba-CL.} Cheng et al.\ \cite{chengMambaCLOptimizingSelective2025} apply null-space projection (Equation~\ref{eq:null_space_projection}) to the parameters of Mamba's selective SSM. They derive conditions under which the outputs for old inputs stay the same and project the gradient of each parameter accordingly. A threshold $\eta$ sets how much of the old input space is protected. Mamba-CL reports strong results on CIFAR-100 and ImageNet-R without stored images. Its training serves as the main awake phase in this thesis.
 
 \textbf{Inf-SSM.} Lee et al.\ \cite{leeExemplarFreeContinualLearning2026} instead regularise how the SSM's state behaves over an infinite horizon. They compare the spaces spanned by the model's outputs before and after a task and penalise the difference, and they report results with Vim on ImageNet-R, CIFAR-100 and Caltech-256. Unlike Mamba-CL, Inf-SSM trains every parameter of the backbone.
 
-Neither paper reports results against the other. Inf-SSM uses a stricter meaning of ``exemplar-free'' that also rules out stored class prototypes and intermediate features. Its authors point out that Mamba-CL has to keep information about the features of every SSM module, but they leave it out of their comparison mainly because they see it as a method with a different goal that could be combined with theirs. What Mamba-CL keeps is not small: its projection stores the covariances of the inputs of every projected layer, about 0.4\,GB for Vim-small. We allow per-class feature statistics, as SDC, FeTrIL, EFC and LDC do \cite{yu2020sdc,petit2023fetril,magistri2024efc,gomezvilla2024ldc}, and run both methods with the same backbone and data.
+Neither paper reports results against the other. Inf-SSM uses a stricter meaning of ``exemplar-free'' that also rules out stored class prototypes and intermediate features. Its authors point out that Mamba-CL has to keep information about the features of every SSM module, but they leave it out of their comparison mainly because they see it as a method with a different goal that could be combined with theirs. Mamba-CL has a substantial memory overhead: its projection stores the covariances of the inputs of every projected layer, about 0.4\,GB for Vim-small. This thesis allows per-class feature statistics, as SDC, FeTrIL, EFC and LDC do \cite{yu2020sdc,petit2023fetril,magistri2024efc,gomezvilla2024ldc}, and runs both methods with the same backbone and data.
 
-Both methods focus on keeping the \emph{backbone} stable. As published, neither retrains the shared classifier with information about old classes, which, as Chapter~\ref{chap:introduction} showed, is where most CIL errors come from.
+Both methods focus on keeping the \emph{backbone} stable. As published, neither retrains the shared classifier with information about old classes, which is where most of Mamba-CL's CIL errors arise (Section~\ref{sec:problem_statement}).
 
 \section{Replaying Class Statistics}
 \label{sec:class_stats}
 
-Instead of generating images or training a generator, some methods keep simple statistics of each class's features. PASS \cite{zhu2021pass} keeps one mean per class and adds noise to it. SLCA \cite{zhang2023slca} keeps the mean and covariance of each class and, after each task, samples features from these Gaussians to realign the classifier. FeCAM \cite{goswami2023fecam} classifies with the class means and covariances directly, and RanPAC \cite{mcdonnell2023ranpac} builds the classifier from feature statistics after a random projection. PASS trains a CNN from scratch, FeCAM was tested on both a CNN and a pre-trained vision transformer, and SLCA and RanPAC were built for pre-trained models. With a strong pre-trained backbone, prompt-based methods \cite{wang2022l2p,wang2022dualprompt,smith2023coda} and even a frozen backbone with a prototype classifier \cite{zhou2024revisiting} are hard to beat, so we also test a frozen Vim-small with the same sleep phase. FeTrIL \cite{petit2023fetril} keeps the backbone frozen after the first task and translates new-class features to stand in for old classes.
+Instead of generating images or training a generator, some methods keep simple statistics of each class's features. PASS \cite{zhu2021pass} keeps one mean per class and adds noise to it. SLCA \cite{zhang2023slca} keeps the mean and covariance of each class and, after each task, samples features from these Gaussians to realign the classifier. FeCAM \cite{goswami2023fecam} classifies with the class means and covariances directly, and RanPAC \cite{mcdonnell2023ranpac} builds the classifier from feature statistics after a random projection. PASS trains a CNN from scratch, FeCAM was tested on both a CNN and a pre-trained vision transformer, and SLCA and RanPAC were built for pre-trained models. With a strong pre-trained backbone, prompt-based methods \cite{wang2022l2p,wang2022dualprompt,smith2023coda} and even a frozen backbone with a prototype classifier \cite{zhou2024revisiting} are highly competitive, so a frozen Vim-small with the same sleep phase is also evaluated (Section~\ref{sec:res_frozen}). FeTrIL \cite{petit2023fetril} keeps the backbone frozen after the first task and translates new-class features to represent old classes.
 
-Our sleep phase is closest to SLCA's classifier alignment. We differ in three ways. Our backbone is a Mamba model protected by null-space projection. Our class summaries use only the 16 main directions of the spread instead of the full covariance, which needs far less memory. And we move the summaries when the backbone changes, which is the topic of the next section.
+The sleep phase of HippoCortex is closest to SLCA's classifier alignment and differs from it in three respects. The backbone is a Mamba model protected by null-space projection. The class summaries use only the 16 main directions of the spread instead of the full covariance, which needs far less memory. Finally, the summaries are moved when the backbone changes, which is the topic of Section~\ref{sec:drift}.
 
-To store a class's spread in a small space we use a low-rank plus diagonal Gaussian: keep the top $k$ directions of the covariance and their sizes, plus one residual variance per feature. This is close to probabilistic PCA \cite{tipping1999ppca}, which uses a single residual variance shared by all features. Chapter~\ref{chap:methodology} gives the details.
+To store a class's spread in little memory, HippoCortex uses a low-rank plus diagonal Gaussian, which keeps the top $k$ directions of the covariance and their sizes, plus one residual variance per feature. This is close to probabilistic PCA \cite{tipping1999ppca}, which uses a single residual variance shared by all features. Section~\ref{sec:traces} gives the details.
 
 \section{Drift Compensation}
 \label{sec:drift}
 
-If the backbone keeps learning, the features of an old class move. Statistics stored when that class was learned then point to the wrong place. This is called \emph{semantic drift}. Several methods try to correct it:
+If the backbone keeps learning, the features of an old class move. Statistics stored when that class was learned then become misaligned with the updated feature space. This is called \emph{semantic drift}. Several methods try to correct it:
 \begin{itemize}
     \item \textbf{SDC} \cite{yu2020sdc} measures how the current task's features moved and shifts each old class mean by a weighted average of the movement of nearby features.
     \item \textbf{ADC} \cite{goswami2024adc} changes current images with small adversarial perturbations until their features lie close to an old class mean, and measures how these features move.
     \item \textbf{LDC} \cite{gomezvilla2024ldc} trains a projector, in its best version a single linear layer, that maps old features to new ones on the current task's data, and moves the class means with it.
 \end{itemize}
-Moving the spread of a class is not new either. AdaGauss \cite{rypesc2024adagauss} adapts the covariances of class Gaussians across tasks and adds a loss against feature collapse, EFC \cite{magistri2024efc} replays Gaussian prototypes under an elastic feature regulariser, and Wu et al.\ \cite{wu2025semdrift} shift class means and calibrate their covariances. Our drift map follows the same idea as LDC, a learned linear map from old to new features. The difference is in how it is fitted and used: LDC trains its layer by gradient descent, while we solve a ridge regression pulled towards the identity in one step, and our map moves the covariance of each class as well as its mean. We did not run these methods on our backbone. What we add is an analysis of what such a map does to low-rank traces in a Mamba learner, and of when it helps.
+Moving the spread of a class is not new either. AdaGauss \cite{rypesc2024adagauss} adapts the covariances of class Gaussians across tasks and adds a loss against feature collapse, EFC \cite{magistri2024efc} replays Gaussian prototypes under an elastic feature regulariser, and Wu et al.\ \cite{wu2025semdrift} shift class means and calibrate their covariances. The drift map of HippoCortex follows the same idea as LDC, a learned linear map from old to new features. The difference is in how it is fitted and used: LDC trains its layer by gradient descent, while the drift map is the closed-form solution of a ridge regression pulled towards the identity, and it moves the covariance of each class as well as its mean. ADC, LDC, AdaGauss, EFC and the method of Wu et al.\ were not run on the backbone used here. The contribution of this thesis is an analysis of how such a map affects low-rank traces in a Mamba learner, and of when it helps.
 
 \section{Sleep and Memory in the Brain}
 \label{sec:sleep_bio}
 
-The complementary learning systems theory \cite{mcclelland1995cls,kumaran2016cls} says the brain uses two memory systems. The hippocampus learns fast and stores recent experiences. The neocortex learns slowly and holds long-term knowledge. During sleep, the hippocampus replays recent activity in short bursts called sharp-wave ripples \cite{wilson1994reactivation,buzsakiHippocampalSharpWaveripple2015}, and this replay is thought to train the neocortex without wiping out what it already knows. A related idea, the synaptic homeostasis hypothesis \cite{tononi2014shy}, says sleep also scales connection strengths back to a balanced level.
+The complementary learning systems theory \cite{mcclelland1995cls,kumaran2016cls} says the brain uses two memory systems. The hippocampus learns fast and stores recent experiences. The neocortex learns slowly and holds long-term knowledge. During sleep, the hippocampus replays recent activity in short bursts called sharp-wave ripples \cite{wilson1994reactivation,buzsakiHippocampalSharpWaveripple2015}, and this replay is thought to train the neocortex without overwriting the knowledge it already holds. A related idea, the synaptic homeostasis hypothesis \cite{tononi2014shy}, says sleep also scales connection strengths back to a balanced level.
 
-HippoCortex takes only the division of labour between these two systems and does not model the biology. The awake phase learns each task quickly, as the hippocampus would. The sleep phase replays compact memories of all classes into the classifier, as the hippocampus trains the cortex. We also tested a version of homeostatic scaling on the classifier (Chapter~\ref{chap:results}).
+HippoCortex takes only the division of labour between these two systems and does not model the biology. The awake phase learns each task quickly, as the hippocampus would. The sleep phase replays compact memories of all classes into the classifier, as the hippocampus trains the cortex. A version of homeostatic scaling on the classifier was also evaluated (Section~\ref{sec:res_stability}).
 
 \section{Research Gap}
 \label{sec:research_gap}
 
-Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in this chapter. Methods that replay class statistics were built for CNNs and vision transformers, the Mamba methods do not retrain the classifier on old classes, and most drift corrections move only the class means.
+Table~\ref{tab:lit_comparison} places HippoCortex among the methods discussed in this chapter. Four gaps remain:
 
 \begin{table}[!ht]
     \centering
-    \caption[Methods closest to HippoCortex]{Methods closest to HippoCortex, as described in their papers. \emph{Stored}: what is kept for old tasks. \emph{Drift}: how the method handles old classes as the backbone changes. \emph{Classifier}: how old classes are kept in the classifier.}
+    \caption[Methods closest to HippoCortex]{Methods closest to HippoCortex, as described in their papers. \emph{Stored}: what is kept for old tasks; means and covariances are per class. \emph{Drift}: how the method handles old classes as the backbone changes. \emph{Classifier}: what the classifier is trained on, or its decision rule.}
     \label{tab:lit_comparison}
     \footnotesize
     \renewcommand{\arraystretch}{1.15}
     \setlength{\tabcolsep}{3pt}
-    \begin{tabular}{>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{2.9cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{3.0cm}}
+    \begin{tabular}{>{\raggedright\arraybackslash}p{2.3cm}>{\raggedright\arraybackslash}p{2.2cm}>{\raggedright\arraybackslash}p{3.0cm}>{\raggedright\arraybackslash}p{3.14cm}>{\raggedright\arraybackslash}p{2.95cm}}
         \toprule
         \textbf{Method} & \textbf{Backbone} & \textbf{Stored} & \textbf{Drift} & \textbf{Classifier} \\
         \midrule
-        EWC \cite{kirkpatrickOvercomingCatastrophicForgetting2017} & CNN & Old weights and their importance & Weight penalty & Trained on new classes only \\
-        LwF \cite{li2017lwf} & CNN & Previous model & Output distillation & Distillation on new data \\
+        EWC \cite{kirkpatrickOvercomingCatastrophicForgetting2017} & CNN & Old weights and their importance & Weight penalty & New classes only \\
+        LwF \cite{li2017lwf} & CNN & Previous model & Output distillation & Distilled outputs \\
         iCaRL \cite{rebuffi2017icarl} & CNN & Exemplar images & Exemplars re-encoded & Nearest exemplar mean \\
         GPM \cite{sahaGradientProjectionMemory2021} & CNN & Input bases per layer & Gradient projection & One head per task \\
-        BI-R \cite{vandeven2020brain} & CNN & Generator network & Generator retrained & Trained on generated features \\
-        PASS \cite{zhu2021pass} & CNN & Class mean & None & Trained on noisy means \\
-        FeTrIL \cite{petit2023fetril} & CNN, frozen after task 1 & Class mean & None (frozen) & Trained on translated features \\
-        SDC \cite{yu2020sdc} & CNN & Class mean & Mean shift from current data & Nearest class mean \\
-        ADC \cite{goswami2024adc} & CNN & Class mean & Mean shift from adversarial samples & Nearest class mean \\
-        LDC \cite{gomezvilla2024ldc} & CNN & Class mean & Learned map, means only & Nearest class mean \\
-        EFC \cite{magistri2024efc} & CNN & Class mean and covariance & Feature regulariser & Trained on Gaussian samples \\
-        AdaGauss \cite{rypesc2024adagauss} & CNN & Class mean and covariance & Learned adapter, mean and covariance & Bayes classifier \\
-        SLCA \cite{zhang2023slca} & Pre-trained ViT & Class mean and covariance & Slow backbone updates & Trained on Gaussian samples \\
-        FeCAM \cite{goswami2023fecam} & CNN or ViT, frozen & Class mean and covariance & None (frozen) & Mahalanobis distance \\
+        BI-R \cite{vandeven2020brain} & CNN & Generator network & Generator retrained & Generated features \\
+        PASS \cite{zhu2021pass} & CNN & Mean & None & Noisy means \\
+        FeTrIL \cite{petit2023fetril} & CNN, frozen after task 1 & Mean & None (frozen) & Translated features \\
+        SDC \cite{yu2020sdc} & CNN & Mean & Mean shift from current data & Nearest class mean \\
+        ADC \cite{goswami2024adc} & CNN & Mean & Mean shift from adversarial samples & Nearest class mean \\
+        LDC \cite{gomezvilla2024ldc} & CNN & Mean & Learned map, means only & Nearest class mean \\
+        EFC \cite{magistri2024efc} & CNN & Mean and covariance & Feature regulariser & Gaussian samples \\
+        AdaGauss \cite{rypesc2024adagauss} & CNN & Mean and covariance & Learned map, mean and covariance & Bayes classifier \\
+        SLCA \cite{zhang2023slca} & Pre-trained ViT & Mean and covariance & Slow backbone updates & Gaussian samples \\
+        FeCAM \cite{goswami2023fecam} & CNN or ViT, frozen & Mean and covariance & None (frozen) & Mahalanobis distance \\
         RanPAC \cite{mcdonnell2023ranpac} & Pre-trained ViT, frozen & Statistics after random projection & None (frozen) & Closed-form solution \\
-        Mamba-CL \cite{chengMambaCLOptimizingSelective2025} & Vision Mamba & Input covariances per layer & Null-space projection & Trained on new classes only \\
-        Inf-SSM \cite{leeExemplarFreeContinualLearning2026} & Vision Mamba & Previous model & SSM regulariser & Trained on new classes only \\
+        Mamba-CL \cite{chengMambaCLOptimizingSelective2025} & Vision Mamba & Input covariances per layer & Null-space projection & New classes only \\
+        Inf-SSM \cite{leeExemplarFreeContinualLearning2026} & Vision Mamba & Previous model & SSM regulariser & New classes only \\
         \midrule
-        \textbf{HippoCortex} & Vision Mamba & Rank-16 class traces & Affine map, mean and covariance & Head copy trained on sampled traces \\
+        \textbf{HippoCortex} & Vision Mamba & Rank-16 class traces & Affine map, mean and covariance & Sampled traces (head copy) \\
         \bottomrule
     \end{tabular}
 \end{table}
 
 \begin{enumerate}
     \item \textbf{Mamba continual learners protect the backbone but not the classifier.} Mamba-CL and Inf-SSM keep features stable but, as published, neither retrains the shared head on old classes, and CIL accuracy stays far below TIL.
-    \item \textbf{Class statistics replay has, to our knowledge, not been tested with Mamba learners.} Methods like SLCA were built for transformers. It was not known whether they work with a null-space-protected Mamba model or with Inf-SSM, how small the stored statistics can be, or what limits them.
-    \item \textbf{It is not clear when drift correction is worth it.} Most drift compensation moves only the means, and few studies ask how its value depends on how much the backbone drifts. For replay we need the whole distribution of a class, so its spread also has to be moved.
-    \item \textbf{Edge limits are rarely respected.} Few CL methods are designed with a fixed, small memory and no stored images, as devices such as autonomous robots need.
+    \item \textbf{No published test of class statistics replay with Mamba learners was found.} Existing methods were built for CNNs and vision transformers. It was not known whether they work with a null-space-protected Mamba model or with Inf-SSM, how small the stored statistics can be, or what limits them.
+    \item \textbf{It is not clear when drift correction is beneficial.} Most drift compensation moves only the means, and few studies ask how its value depends on how much the backbone drifts. Replay needs the whole distribution of a class, so its spread also has to be moved.
+    \item \textbf{Edge limits are rarely respected.} Few CL methods are designed for a small, fixed memory without stored images, as edge devices need.
 \end{enumerate}
 
 \section{Chapter Summary}
 \label{sec:lit_review_summary}
 
-Continual learning methods either protect weights, replay old data, or restrict updates to a null space. Mamba-CL brings the null-space idea to Mamba and keeps its features stable, but its shared classifier still favours the newest classes. Methods that replay class statistics can fix the classifier without images, and drift compensation can keep those statistics up to date. HippoCortex brings these two ideas to a Mamba backbone, with small class traces and a drift map that moves their mean and spread (Chapter~\ref{chap:methodology}).
+Continual learning methods either protect weights, replay old data, or restrict updates to a null space. Mamba-CL brings the null-space idea to Mamba, but its shared classifier still favours the newest classes. Replayed class statistics can correct the classifier without images, and drift compensation can keep them up to date. HippoCortex brings both ideas to a Mamba backbone (Section~\ref{sec:method_overview}).

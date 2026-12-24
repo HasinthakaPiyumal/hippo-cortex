@@ -237,7 +237,7 @@
     \chapter*{Declaration}
     \addcontentsline{toc}{chapter}{Declaration}
     
-    We hereby declare that this thesis does not incorporate, without acknowledgement, any material previously submitted for a degree or diploma at any university. To the best of my knowledge and belief, it contains no material previously published or written by another person, except where due reference is made in the text.
+    We hereby declare that this thesis does not incorporate, without acknowledgement, any material previously submitted for a degree or diploma at any university. To the best of our knowledge and belief, it contains no material previously published or written by another person, except where due reference is made in the text.
    
     Artificial intelligence tools assisted us in this project, including with the code, the analysis, the writing, and the reference checks. We reviewed their output and take full responsibility for the accuracy, originality, and integrity of the work presented herein.
     
