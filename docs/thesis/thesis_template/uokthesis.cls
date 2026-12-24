@@ -233,6 +233,17 @@
 %% DECLARATION PAGE
 %% ============================================================================
 
+% Signature and date of a student. The images are kept out of the public
+% repository. Without the image, both fields stay as dotted lines.
+\newcommand{\signedon}{24/12/2026}
+\newcommand{\signaturecell}[1]{%
+    \IfFileExists{images/signatures/#1.png}{%
+        \leavevmode\rlap{\hspace*{0.25cm}\raisebox{-0.12cm}[0pt][0pt]{%
+            \includegraphics[width=2.4cm,height=0.85cm,keepaspectratio]{images/signatures/#1.png}}}%
+    }{}\dotfill}
+\newcommand{\signaturedate}[1]{%
+    \IfFileExists{images/signatures/#1.png}{\signedon}{\dotfill}}
+
 \newcommand{\makedeclaration}{%
     \chapter*{Declaration}
     \addcontentsline{toc}{chapter}{Declaration}
@@ -249,11 +260,11 @@
     \vspace{0.2cm}
     \noindent
     \begin{tabular}{@{}p{4.5cm}l@{\hspace{0.5cm}}p{3cm}p{2.2cm}}
-        \textbf{Student Name} & \textbf{Student No} & \textbf{Signature} & \textbf{Date} \\ \midrule
-        \@studentonename & \@studentoneno & \dotfill & \dotfill \\ [0.25cm]
-        \@studenttwoname & \@studenttwono & \dotfill & \dotfill \\ [0.25cm]
-        \@studentthreename & \@studentthreeno & \dotfill & \dotfill \\ [0.25cm]
-        \@studentfourname & \@studentfourno & \dotfill & \dotfill \\
+        \textbf{Student Name} & \textbf{Student No} & \textbf{Signature} & \textbf{Date} \\ \midrule \addlinespace[0.35cm]
+        \@studentonename & \@studentoneno & \signaturecell{SE-2021-036} & \signaturedate{SE-2021-036} \\ [0.5cm]
+        \@studenttwoname & \@studenttwono & \signaturecell{SE-2021-031} & \signaturedate{SE-2021-031} \\ [0.5cm]
+        \@studentthreename & \@studentthreeno & \signaturecell{SE-2021-025} & \signaturedate{SE-2021-025} \\ [0.5cm]
+        \@studentfourname & \@studentfourno & \signaturecell{SE-2021-062} & \signaturedate{SE-2021-062} \\
     \end{tabular}
     
     \vspace{0.5cm}
