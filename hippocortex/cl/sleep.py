@@ -20,7 +20,8 @@ Memory traces (one per variant; each variant keeps its own copy of the head, so 
 all of them on the same backbone):
 
   class_lowrank  mean + the top ``rank`` principal directions of the class covariance + a residual
-                 diagonal: probabilistic PCA, a linear-Gaussian generative model (the main method).
+                 diagonal: a low-rank plus diagonal Gaussian (the main method). Close to probabilistic
+                 PCA, which has one shared residual variance instead of one per feature.
                  rank 16: ~7k numbers per class, ~2.6 MB for 100 classes at 384-d.
   class_full     baseline: mean + the full class covariance, never corrected for drift. This is the classifier
                  alignment of SLCA (Zhang et al., ICCV 2023) without its logit normalisation, with the same
@@ -198,7 +199,8 @@ class DiagStats:
 class LowRankStats:
     """Per-class mean, top-k eigenvectors / eigenvalues of the covariance, and the residual diagonal.
 
-    Sampling: mu + U (sqrt(lambda) * z1) + sqrt(residual) * z2, z ~ N(0, I): probabilistic PCA.
+    Sampling: mu + U (sqrt(lambda) * z1) + sqrt(residual) * z2, z ~ N(0, I): a low-rank plus diagonal
+    Gaussian (probabilistic PCA would use one shared residual variance).
     """
 
     def __init__(self, rank: int) -> None:
@@ -234,7 +236,8 @@ class LowRankStats:
     def _set(self, c: int, mu: Tensor, cov: Tensor) -> None:
         evals, evecs = torch.linalg.eigh(cov)  # ascending
         k = min(self.rank, len(mu))
-        evals, evecs = evals.flip(0)[:k].clamp_min(0), evecs.flip(1)[:, :k]
+        # clone: a slice is a view that would keep the whole d x d eigenvector matrix in memory
+        evals, evecs = evals.flip(0)[:k].clamp_min(0), evecs.flip(1)[:, :k].clone()
         resid = (cov.diagonal() - (evecs ** 2 * evals).sum(1)).clamp_min(0)
         self.store[c] = (mu, evecs, evals, resid)
 

@@ -66,7 +66,10 @@ def test_lowrank_full_rank_reproduces_mean_and_covariance():
 def test_lowrank_memory_is_rank_times_dim():
     st = LowRankStats(rank=4)
     st.update(3, torch.randn(50, D))
-    assert st.memory_bytes() == 4 * (D + 4 * D + 4 + D)
+    held = lambda: sum(t.untyped_storage().nbytes() for t in st.store[3])  # noqa: E731
+    assert st.memory_bytes() == held() == 4 * (D + 4 * D + 4 + D)
+    st.transform(3, torch.eye(D), torch.zeros(D))  # the drift map re-factors the trace
+    assert held() == st.memory_bytes()
 
 
 def test_diag_stats_store_mean_and_population_variance():
